@@ -3,7 +3,7 @@ import json, subprocess, sys, urllib.request, os, time
 API = "https://papagaio-store-api.icarobahia12.workers.dev"
 PAGES = "https://papagaio-store.pages.dev"
 LOGO = "/tmp/logo.png"
-open(LOGO,"wb").write(urllib.request.urlopen(PAGES+"/logo.png",timeout=30).read())
+open(LOGO,"wb").write(urllib.request.urlopen(urllib.request.Request(PAGES+"/logo.png",headers={"User-Agent":"Mozilla/5.0"}),timeout=30).read())
 TMP = "/tmp/selo-auto"; os.makedirs(TMP, exist_ok=True)
 UA = {"User-Agent": "Mozilla/5.0"}
 def get(url):
