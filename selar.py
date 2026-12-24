@@ -28,11 +28,17 @@ for p in pendentes:
     progresso(pid,"Baixando o vídeo",5)
     open(orig,"wb").write(get(p["video"]))
     progresso(pid,"Aplicando a marca d'água",10)
-    probe = subprocess.run(["ffprobe","-v","quiet","-select_streams","v:0","-show_entries","stream=width","-of","json",orig],capture_output=True,text=True,timeout=60)
-    try: vw = int(json.loads(probe.stdout)["streams"][0]["width"])
-    except Exception: vw = 1080
-    lw = max(2, round(vw*0.26/2)*2)
-    subprocess.run(["ffmpeg","-y","-v","error","-i",orig,"-i",LOGO,"-filter_complex",f"[1:v]scale={lw}:-2[logo];[0:v][logo]overlay=W-w-W*0.035:H*0.135","-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p","-c:a","copy","-movflags","+faststart",selo],check=True)
+    # Qualidade travada p/ Shopee: saida sempre 1080x1920 (9:16), sem
+    # distorcer (scale increase + crop central), lanczos, crf baixo.
+    filtro = ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+              "crop=1080:1920,setsar=1[base];"
+              "[1:v]scale=280:-2:flags=lanczos[logo];"
+              "[base][logo]overlay=W-w-W*0.035:H*0.135,format=yuv420p[v]")
+    subprocess.run(["ffmpeg","-y","-v","error","-i",orig,"-i",LOGO,"-filter_complex",filtro,
+                    "-map","[v]","-map","0:a?",
+                    "-c:v","libx264","-preset","medium","-crf","16",
+                    "-maxrate","12M","-bufsize","24M","-profile:v","high","-level","4.1",
+                    "-pix_fmt","yuv420p","-c:a","copy","-movflags","+faststart",selo],check=True)
     progresso(pid,"Enviando o vídeo com selo",85)
     req = urllib.request.Request(API+"/nf-upload/"+pid, data=open(selo,"rb").read(), method="POST", headers={"content-type":"video/mp4","x-selo-servidor":os.environ["SELO_TOKEN"],"x-selo-aplicado":"1","User-Agent":"Mozilla/5.0"})
     out = json.loads(urllib.request.urlopen(req,timeout=120).read())
