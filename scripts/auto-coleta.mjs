@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v217 (GitHub Actions, Node 20, sem dependências).
-// ML: IDs via DuckDuckGo html (site:produto.mercadolivre.com.br + termo
-// rotativo), depois api.mercadolibre.com/items + /reviews/item em loop
-// sequencial com pausa de 1500ms; 403 -> fallback r.jina.ai da página do
-// produto, só dado literal (sem foto/preço/nota/reviews = descarta).
+// Coletor Papagaio Store v218 (GitHub Actions, Node 20, sem dependências).
+// ML: OAuth oficial (ML_CLIENT_ID/SECRET/REFRESH_TOKEN ou ACCESS_TOKEN),
+// search price=79.9-149.9 sort=sold_quantity_desc limit=30, depois
+// /items + /reviews/item sequencial com Bearer. Sem secrets: log claro,
+// ML desativado na rodada, exit 0. Sem DDG/scraping/login.
 // Shopee: 1 GraphQL productOfferV2 listType2/sortType2/limit50/page1 via
 // Worker autenticado (credencial nunca vai ao GitHub); erro/disjuntor
 // desativa Shopee na rodada e ML preenche. Pré-filtro antes do POST.
@@ -12,6 +12,9 @@ const TIMEOUT_MS = 8000, META = 50, MAX = 15;
 const DRY = process.argv.includes("--dry-run");
 const WORKER_URL = String(process.env.WORKER_URL || "https://papagaio-store-api.icarobahia12.workers.dev").replace(/\/+$/, "");
 let INGEST_TOKEN = String(process.env.INGEST_TOKEN || "");
+const ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
+const ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
+let ML_ACCESS_TOKEN = String(process.env.ML_ACCESS_TOKEN || "");
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
 const num = (v) => { if (v == null || v === "") return null; const n = Number(String(v).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
 const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
@@ -30,6 +33,24 @@ async function tokenGithub() {
   return INGEST_TOKEN;
 }
 const cab = (extra = {}) => ({ Authorization: `Bearer ${INGEST_TOKEN}`, ...extra });
+const mlCab = () => ({ "User-Agent": "PapagaioStore/1.0", Accept: "application/json",
+  ...(ML_ACCESS_TOKEN ? { Authorization: `Bearer ${ML_ACCESS_TOKEN}` } : {}) });
+async function tokenMl() {
+  try {
+    if (ML_ACCESS_TOKEN) return true;
+    if (!ML_CLIENT_ID || !ML_CLIENT_SECRET || !ML_REFRESH_TOKEN) {
+      console.warn("[ml-oauth] configure ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REFRESH_TOKEN (ou ML_ACCESS_TOKEN) nos Secrets do GitHub; ML desativado nesta rodada.");
+      return false;
+    }
+    const r = await fetchT("https://api.mercadolibre.com/oauth/token", { method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: ML_CLIENT_ID,
+        client_secret: ML_CLIENT_SECRET, refresh_token: ML_REFRESH_TOKEN }) }).catch(() => null);
+    const j = r ? await r.json().catch(() => null) : null;
+    if (!r?.ok || !j?.access_token) { console.warn(`[ml-oauth] renovação falhou HTTP ${r?.status || "rede"}`); return false; }
+    ML_ACCESS_TOKEN = String(j.access_token); console.log("[ml-oauth] access_token renovado"); return true;
+  } catch (e) { console.warn(`[ml-oauth] ${e.message}`); return false; }
+}
 
 // Pré-filtro duro (espelho de preFiltroColetor no Worker).
 function preFiltro(item) {
@@ -60,16 +81,12 @@ function dedupe(itens) {
   return out;
 }
 
-// ---- ML: descoberta de IDs via DuckDuckGo html ----
-const ML_HEADERS = {
-  "User-Agent": "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
-  Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9",
-};
+// ---- ML: busca oficial OAuth ----
 const ML_TERMOS = ["organizador dobravel", "pochete perna bolsos", "organizador pia cozinha",
   "suporte articulado celular", "luminaria sensor movimento", "mini seladora portatil",
   "dispensador automatico", "cortador legumes multifuncional", "kit organizador mala viagem",
   "garrafa termica display", "bolsa transversal antirroubo", "necessaire organizadora compartimentos"];
-// Extrai só IDs MLB reais de produto (decodifica uddg= do DuckDuckGo).
+// Extrai IDs MLB (compatibilidade dry-run).
 function parseCardsMl(html) {
   const ids = [], vistos = new Set();
   try {
@@ -92,7 +109,7 @@ async function reviewsMl(item) {
   try {
     if (item.nota != null && item.reviews_total != null) return item;
     const r = await fetchT(`https://api.mercadolibre.com/reviews/item/${item.item_id_ml}`,
-      { headers: { "User-Agent": "PapagaioStore/1.0", Accept: "application/json" } }).catch(() => null);
+      { headers: mlCab() }).catch(() => null);
     if (!r || !r.ok) { if (r) console.warn(`[ml-reviews] ${item.item_id_ml} HTTP ${r.status}`); return item; }
     const j = await r.json().catch(() => null);
     const total = j?.paging?.total ?? j?.total ?? null;
@@ -100,51 +117,18 @@ async function reviewsMl(item) {
       reviews_total: item.reviews_total ?? (total != null ? Number(total) : null) };
   } catch { return item; }
 }
-// Fallback r.jina.ai: só dado literal do texto; faltou foto/preço/nota/
-// reviews, descarta. Nunca inventa valor.
-async function itemMlJina(id) {
-  try {
-    const numero = String(id || "").replace(/\D/g, "");
-    if (!numero) return null;
-    const r = await fetchT(`https://r.jina.ai/https://produto.mercadolivre.com.br/MLB-${numero}`,
-      { headers: { Accept: "text/plain" } }).catch(() => null);
-    if (!r || !r.ok) { if (r) console.warn(`[ml-jina] MLB${numero} HTTP ${r.status}`); return null; }
-    const t = (await r.text().catch(() => "")).slice(0, 200000);
-    if (!t) return null;
-    const titulo = txt((t.match(/^Title:\s*(.+)$/m) || t.match(/^#\s+(.+)$/m) || [])[1] || "")
-      ?.replace(/\s*[|-]\s*Mercado Livre.*$/i, "").trim() || null;
-    const foto = txt((t.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]*(?:mlstatic)[^)\s]*)\)/i)
-      || t.match(/(https?:\/\/[^\s)"']*mlstatic[^\s)"']*\.(?:jpg|jpeg|png|webp))/i) || [])[1] || "")
-      ?.replace(/^http:/i, "https:") || null;
-    const precoM = t.match(/R\$\s*([\d.]+,\d{2})/);
-    const preco = precoM ? num(precoM[1]) : null;
-    const notaM = t.match(/(\d[.,]\d)\s*(?:de 5|estrelas|\()/i) || t.match(/avalia[çc][ãa]o[^0-9]{0,20}(\d[.,]\d)/i);
-    const nota = notaM ? num(notaM[1]) : null;
-    const revM = t.match(/\(([\d.]+)\s*(?:avalia|opini)/i) || t.match(/([\d.]+)\s*(?:avaliações|avaliacoes|opiniões|opinioes)/i);
-    const reviews = revM ? num(revM[1]) : null;
-    if (!titulo || !foto || !(preco > 0) || nota == null || reviews == null) {
-      console.warn(`[ml-jina] MLB${numero} incompleto titulo=${!!titulo} foto=${!!foto} preco=${preco} nota=${nota} reviews=${reviews}`);
-      return null;
-    }
-    return { fonte: "ml_jina", loja: "mercadolivre", nome: titulo, titulo, foto, preco, nota,
-      reviews_total: reviews, ganho_estimado: Math.round(preco * 0.12 * 100) / 100,
-      link: `https://produto.mercadolivre.com.br/MLB-${numero}`,
-      produto_url: `https://produto.mercadolivre.com.br/MLB-${numero}`,
-      item_id_ml: "MLB" + numero, caracteristicas_reais: [titulo] };
-  } catch { return null; }
-}
 async function itemMlApi(id) {
   try {
     const numero = String(id || "").replace(/\D/g, "");
     if (!numero) return null;
-    const headers = { "User-Agent": "PapagaioStore/1.0", Accept: "application/json" };
+    const headers = mlCab();
     const r = await fetchT(`https://api.mercadolibre.com/items/MLB${numero}`, { headers }).catch(() => null);
     if (!r || !r.ok) {
       if (r) console.warn(`[ml-items] MLB${numero} HTTP ${r.status}`);
-      return await itemMlJina(id); // 403 no runner -> página via jina
+      return null;
     }
     const x = await r.json().catch(() => null);
-    if (!x?.title || x.price == null || !x.permalink) return await itemMlJina(id);
+    if (!x?.title || x.price == null || !x.permalink) return null;
     const fotoBruta = txt(x.pictures?.[0]?.secure_url || x.pictures?.[0]?.url || x.thumbnail || "");
     let item = { fonte: "ml_items_api", loja: "mercadolivre", nome: x.title, titulo: x.title,
       foto: fotoBruta ? fotoBruta.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null,
@@ -158,41 +142,31 @@ async function itemMlApi(id) {
         : [x.title] };
     if (!item.caracteristicas_reais.length) item.caracteristicas_reais = [x.title];
     item = await reviewsMl(item);
-    if (item.nota == null || item.reviews_total == null) {
-      const j = await itemMlJina(id); // completa só com literal, sem inventar
-      if (j) item = { ...item, nota: item.nota ?? j.nota, reviews_total: item.reviews_total ?? j.reviews_total,
-        foto: item.foto || j.foto };
-    }
     return item;
   } catch { return null; }
 }
 async function coletarMlListagem() {
-  // 2 termos rotativos por rodada p/ juntar 15-20 candidatos.
+  if (!(await tokenMl())) return [];
   const janela = Math.floor(Date.now() / 300000);
   const termos = [ML_TERMOS[janela % ML_TERMOS.length], ML_TERMOS[(janela + 5) % ML_TERMOS.length]];
   let ids = [];
   for (const termo of termos) {
     try {
-      // site: cai no desafio 202 do DDG em IP de datacenter; kl=br-pt sem
-      // site: devolve os mesmos links produto.mercadolivre.com.br/MLB-.
-      let achados = [];
-      for (const consulta of [`site:produto.mercadolivre.com.br ${termo}`, `produto.mercadolivre.com.br ${termo}`]) {
-        const q = encodeURIComponent(consulta);
-        const r = await fetchT(`https://html.duckduckgo.com/html/?q=${q}&kl=br-pt`, { headers: ML_HEADERS, redirect: "follow" });
-        if (!r.ok) { console.warn(`[ml-ddg] HTTP ${r.status} termo="${termo}"`); continue; }
-        achados = parseCardsMl((await r.text()).slice(0, 1500000));
-        if (achados.length) break;
-        await pausa(1500);
-      }
-      console.log(`[ml-ddg] termo="${termo}" ids=${achados.length}`);
+      const q = new URLSearchParams({ q: termo, price: "79.9-149.9", sort: "sold_quantity_desc", limit: "30" });
+      const r = await fetchT(`https://api.mercadolibre.com/sites/MLB/search?${q}`, { headers: mlCab() }).catch(() => null);
+      if (!r?.ok) { console.warn(`[ml-search] HTTP ${r?.status || "rede"} termo="${termo}"`); continue; }
+      const j = await r.json().catch(() => null);
+      const achados = (Array.isArray(j?.results) ? j.results : []).map((x) => String(x?.id || ""))
+        .filter((id) => /^MLB\d+$/.test(id));
+      console.log(`[ml-search] termo="${termo}" ids=${achados.length}`);
       ids.push(...achados);
-    } catch (e) { console.warn(`[ml-ddg] termo="${termo}": ${e.message}`); }
+    } catch (e) { console.warn(`[ml-search] termo="${termo}": ${e.message}`); }
     if (ids.length >= 20) break;
     await pausa(1500);
   }
   ids = [...new Set(ids)].slice(0, 20);
   const out = [];
-  for (const id of ids) { // sequencial, nunca rajada
+  for (const id of ids) {
     try {
       const item = await itemMlApi(id);
       if (item && preFiltro(item).ok) out.push(item);
@@ -223,7 +197,7 @@ async function main() {
   if (DRY) {
     const mock = { loja: "mercadolivre", nome: "Pochete Perna Bolsos", foto: "https://http2.mlstatic.com/x.jpg", preco: 99.9, nota: 4.8, reviews_total: 120 };
     console.log("[dry-run] preFiltro", preFiltro(mock), "ids",
-      parseCardsMl('<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fproduto.mercadolivre.com.br%2FMLB-123456789-x">x</a>'));
+      parseCardsMl('produto.mercadolivre.com.br/MLB-123456789-x'));
     return;
   }
   await tokenGithub().catch(() => "");
@@ -247,7 +221,7 @@ async function main() {
   console.log(`[coleta] shopee=${a.length} ml=${b.length} enviando=${finais.length}`);
   if (!finais.length) return;
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v217", coletado_em: new Date().toISOString(), itens: finais }) });
+    body: JSON.stringify({ origem: "coletor-github-v218", coletado_em: new Date().toISOString(), itens: finais }) });
   console.log(`[ingest] HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 300)}`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
