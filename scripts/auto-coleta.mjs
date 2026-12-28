@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v219 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v220 (GitHub Actions, Node 20, sem dependências).
 // ML: OAuth oficial (ML_CLIENT_ID/SECRET/REFRESH_TOKEN ou ACCESS_TOKEN),
 // search termos demonstráveis sort=sold_quantity_desc limit=50 sem preço URL, depois
 // /items + /reviews/item sequencial com Bearer. Sem secrets: log claro,
@@ -33,8 +33,18 @@ async function tokenGithub() {
   return INGEST_TOKEN;
 }
 const cab = (extra = {}) => ({ Authorization: `Bearer ${INGEST_TOKEN}`, ...extra });
-const mlCab = () => ({ "User-Agent": "PapagaioStore/1.0", Accept: "application/json",
-  ...(ML_ACCESS_TOKEN ? { Authorization: `Bearer ${ML_ACCESS_TOKEN}` } : {}) });
+// mlFetch unico: TODA chamada a API ML passa aqui. Dominio travado em
+// api.mercadolibre.com, Bearer com token renovado repassado, UA proprio.
+// Sem scraping, sem pagina de login, sem fallback HTML.
+async function mlFetch(caminho, op = {}) {
+  const url = new URL(String(caminho || ""), "https://api.mercadolibre.com");
+  if (url.hostname !== "api.mercadolibre.com") throw new Error("mlFetch dominio recusado");
+  const headers = { "User-Agent": "PapagaioStoreBot/1.0 (+https://papagaiostore.com.br)",
+    Accept: "application/json",
+    ...(ML_ACCESS_TOKEN ? { Authorization: `Bearer ${ML_ACCESS_TOKEN}` } : {}),
+    ...(op.headers || {}) };
+  return fetchT(url.toString(), { ...op, headers });
+}
 async function tokenMl() {
   try {
     if (ML_ACCESS_TOKEN) return true;
@@ -47,8 +57,8 @@ async function tokenMl() {
       console.warn("[ml-oauth] configure ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REFRESH_TOKEN (ou ML_ACCESS_TOKEN) nos Secrets do GitHub; ML desativado nesta rodada.");
       return false;
     }
-    const r = await fetchT("https://api.mercadolibre.com/oauth/token", { method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    const r = await mlFetch("/oauth/token", { method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ grant_type: "refresh_token", client_id: ML_CLIENT_ID,
         client_secret: ML_CLIENT_SECRET, refresh_token: ML_REFRESH_TOKEN }) }).catch(() => null);
     const j = r ? await r.json().catch(() => null) : null;
@@ -91,31 +101,13 @@ const ML_TERMOS = ["kit potes hermeticos", "organizador giratorio", "mini aspira
   "luminaria sensor presenca", "moedor eletrico", "pistola massageadora", "umidificador difusor",
   "lixeira sensor automatico", "escova limpeza eletrica", "garrafa termica inox"];
 const ML_FUNIL = { encontrados: 0, descartados_preco: 0, descartados_nota_reviews: 0,
-  descartados_ganho: 0, enviados_worker: 0, aprovados_worker: 0 };
-// Extrai IDs MLB (compatibilidade dry-run).
-function parseCardsMl(html) {
-  const ids = [], vistos = new Set();
-  try {
-    let texto = dec(String(html || ""));
-    for (const m of texto.matchAll(/uddg=([^&"']+)/gi)) {
-      try { texto += " " + decodeURIComponent(m[1]); } catch {}
-    }
-    for (const m of texto.matchAll(/produto\.mercadolivre\.com\.br\/MLB-?(\d{6,})/gi)) {
-      const id = "MLB" + m[1];
-      if (!vistos.has(id)) { vistos.add(id); ids.push(id); }
-    }
-    if (!ids.length) for (const m of texto.matchAll(/\bMLB-?(\d{9,})\b/g)) {
-      const id = "MLB" + m[1];
-      if (!vistos.has(id)) { vistos.add(id); ids.push(id); }
-    }
-  } catch {}
-  return ids;
-}
+  descartados_ganho: 0, enviados_worker: 0, aprovados_worker: 0,
+  avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
+  status_busca: null, buscas: [] };
 async function reviewsMl(item) {
   try {
     let atual = item;
-    const r = await fetchT(`https://api.mercadolibre.com/reviews/item/${item.item_id_ml}`,
-      { headers: mlCab() }).catch(() => null);
+    const r = await mlFetch(`/reviews/item/${item.item_id_ml}`).catch(() => null);
     if (r?.ok) {
       const j = await r.json().catch(() => null);
       const total = j?.paging?.total ?? j?.total ?? null;
@@ -124,8 +116,7 @@ async function reviewsMl(item) {
     } else if (r) console.warn(`[ml-reviews] ${item.item_id_ml} HTTP ${r.status}`);
     // Catálogo: item com poucas reviews usa nota/total reais do produto.
     if ((atual.reviews_total == null || atual.reviews_total < 35) && txt(item.catalog_product_id)) {
-      const rc = await fetchT(`https://api.mercadolibre.com/reviews/catalog_product/${item.catalog_product_id}`,
-        { headers: mlCab() }).catch(() => null);
+      const rc = await mlFetch(`/reviews/catalog_product/${item.catalog_product_id}`).catch(() => null);
       if (rc?.ok) {
         const jc = await rc.json().catch(() => null);
         const totalC = jc?.paging?.total ?? jc?.total ?? null;
@@ -140,8 +131,7 @@ async function itemMlApi(id) {
   try {
     const numero = String(id || "").replace(/\D/g, "");
     if (!numero) return null;
-    const headers = mlCab();
-    const r = await fetchT(`https://api.mercadolibre.com/items/MLB${numero}`, { headers }).catch(() => null);
+    const r = await mlFetch(`/items/MLB${numero}`).catch(() => null);
     if (!r || !r.ok) {
       if (r) console.warn(`[ml-items] MLB${numero} HTTP ${r.status}`);
       return null;
@@ -165,19 +155,24 @@ async function itemMlApi(id) {
   } catch { return null; }
 }
 async function coletarMlListagem() {
-  if (!(await tokenMl())) return [];
+  if (!(await tokenMl())) { ML_FUNIL.erro = "ml_oauth_sem_token"; ML_FUNIL.status_busca = "sem_token"; return []; }
   const janela = Math.floor(Date.now() / 300000);
   const termos = [ML_TERMOS[janela % ML_TERMOS.length], ML_TERMOS[(janela + 5) % ML_TERMOS.length]];
   let ids = [];
   for (const termo of termos) {
     try {
       const q = new URLSearchParams({ q: termo, sort: "sold_quantity_desc", limit: "50" });
-      const r = await fetchT(`https://api.mercadolibre.com/sites/MLB/search?${q}`, { headers: mlCab() }).catch(() => null);
-      if (!r?.ok) { console.warn(`[ml-search] HTTP ${r?.status || "rede"} termo="${termo}"`); continue; }
+      const r = await mlFetch(`/sites/MLB/search?${q}`).catch(() => null);
+      if (!r?.ok) { ML_FUNIL.erros_busca++; ML_FUNIL.erro = `ml_search_http_${r?.status || "rede"}`;
+        ML_FUNIL.status_busca = `http_${r?.status || "rede"}`;
+        ML_FUNIL.buscas.push({ termo, status: r?.status || "rede", encontrados: 0 });
+        console.warn(`[ml-search] HTTP ${r?.status || "rede"} termo="${termo}"`); continue; }
       const j = await r.json().catch(() => null);
       const achados = (Array.isArray(j?.results) ? j.results : []).map((x) => String(x?.id || ""))
         .filter((id) => /^MLB\d+$/.test(id));
-      ML_FUNIL.encontrados += achados.length; console.log(`[ml-search] termo="${termo}" ids=${achados.length}`);
+      ML_FUNIL.encontrados += achados.length; ML_FUNIL.status_busca = "ok";
+      ML_FUNIL.buscas.push({ termo, status: r.status, encontrados: achados.length });
+      console.log(`[ml-search] termo="${termo}" ids=${achados.length}`);
       ids.push(...achados);
     } catch (e) { console.warn(`[ml-search] termo="${termo}": ${e.message}`); }
     if (ids.length >= 20) break;
@@ -187,12 +182,15 @@ async function coletarMlListagem() {
   const out = [];
   for (const id of ids) {
     try {
+      ML_FUNIL.avaliados++;
       const item = await itemMlApi(id);
       if (item && preFiltro(item).ok) out.push(item);
+      else if (!item) { ML_FUNIL.descartados_sem_dados++; console.warn(`[ml] ${id} sem dados (items/reviews)`); }
       else if (item) {
         if (!(item.preco >= 79.9 && item.preco <= 149.9)) ML_FUNIL.descartados_preco++;
         else if (!(item.nota >= 4.7 && item.reviews_total >= 35)) ML_FUNIL.descartados_nota_reviews++;
         else if (!(Number(item.ganho_estimado) >= 8)) ML_FUNIL.descartados_ganho++;
+        else ML_FUNIL.descartados_outros++;
         console.warn(`[ml] ${id} reprovado ${preFiltro(item).motivos.join(",")}`);
       }
     } catch { continue; }
@@ -202,7 +200,6 @@ async function coletarMlListagem() {
   console.log(`[ml] candidatos=${ids.length} aprovados=${out.length}`);
   return out;
 }
-async function coletarMlBusca() { return []; } // busca/listagem ML diretas removidas (403)
 // ---- Shopee: 1 GraphQL via Worker (sem HTML, sem credencial no GitHub) ----
 async function coletarShopee() {
   try {
@@ -220,8 +217,7 @@ async function coletarShopee() {
 async function main() {
   if (DRY) {
     const mock = { loja: "mercadolivre", nome: "Pochete Perna Bolsos", foto: "https://http2.mlstatic.com/x.jpg", preco: 99.9, nota: 4.8, reviews_total: 120 };
-    console.log("[dry-run] preFiltro", preFiltro(mock), "ids",
-      parseCardsMl('produto.mercadolivre.com.br/MLB-123456789-x'));
+    console.log("[dry-run] preFiltro", preFiltro(mock));
     return;
   }
   await tokenGithub().catch(() => "");
@@ -244,13 +240,13 @@ async function main() {
   }
   console.log(`[coleta] shopee=${a.length} ml=${b.length} enviando=${finais.length}`);
   ML_FUNIL.enviados_worker = finais.filter((i) => i.loja === "mercadolivre").length;
-  if (!finais.length) { console.log(`[ML FUNIL] encontrados=${ML_FUNIL.encontrados} | descartados_preco=${ML_FUNIL.descartados_preco} | descartados_nota_reviews=${ML_FUNIL.descartados_nota_reviews} | descartados_ganho=${ML_FUNIL.descartados_ganho} | enviados_worker=0 | aprovados_worker=0`); return; }
+  // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v219", coletado_em: new Date().toISOString(), itens: finais }) });
+    body: JSON.stringify({ origem: "coletor-github-v220", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
-    ML_FUNIL.aprovados_worker = Number(ji?.aceitos_ml ?? ji?.aprovados_ml ?? ji?.ml_aceitos ?? 0) || 0;
+    ML_FUNIL.aprovados_worker = Number(ji?.ml_funil?.aprovados_worker ?? ji?.aceitos_ml ?? 0) || 0;
   } catch {}
   console.log(`[ML FUNIL] encontrados=${ML_FUNIL.encontrados} | descartados_preco=${ML_FUNIL.descartados_preco} | descartados_nota_reviews=${ML_FUNIL.descartados_nota_reviews} | descartados_ganho=${ML_FUNIL.descartados_ganho} | enviados_worker=${ML_FUNIL.enviados_worker} | aprovados_worker=${ML_FUNIL.aprovados_worker}`);
 }
