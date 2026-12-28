@@ -239,7 +239,8 @@ function lojaDoLink(link) {
     const host = new URL(link).hostname.toLowerCase();
     if (host === "mercadolivre.com.br" || host.endsWith(".mercadolivre.com.br")) return "mercadolivre";
     if (host === "shopee.com.br" || host.endsWith(".shopee.com.br")) return "shopee";
-    if (host === "meli.la") return "mercadolivre";
+    if (host === "meli.la" || host === "ml.achados.me") return "mercadolivre";
+    if (host === "s.shopee.com.br" || host === "shopee.achados.me" || host.endsWith(".achados.me")) return "shopee";
     return null;
   } catch {
     return null;
