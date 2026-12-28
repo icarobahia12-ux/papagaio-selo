@@ -426,6 +426,56 @@ async function enriquecerItem(item) {
   };
 }
 
+
+// Busca ativa ML pela API publica (runner tem IP diferente do Worker,
+// que recebe 403). So fato literal da API; reviews conferidos item a item.
+async function coletarBuscaMl() {
+  const termos = ["pochete perna impermeavel", "bolsa transversal antifurto",
+    "organizador pia cozinha", "suporte articulado celular mesa",
+    "mini seladora portatil", "luminaria led sensor movimento",
+    "kit organizador mala viagem", "garrafa termica inox display",
+    "suporte notebook aluminio", "cortador legumes multifuncional"];
+  const janela = janelaAtual();
+  const termo = termos[Math.abs(janela) % termos.length];
+  const headers = { "User-Agent": "PapagaioStore/1.0", Accept: "application/json" };
+  try {
+    const url = `https://api.mercadolibre.com/sites/MLB/search?q=${encodeURIComponent(termo)}&price=80-149&condition=new&limit=20`;
+    const resp = await fetchComTimeout(url, { headers });
+    if (!resp.ok) { console.warn(`[busca-ml] HTTP ${resp.status} termo="${termo}"`); return []; }
+    const dados = await resp.json();
+    const resultados = Array.isArray(dados.results) ? dados.results : [];
+    const itens = [];
+    for (const r of resultados.slice(0, 12)) {
+      try {
+        if (!r.id || !r.title || r.price == null) continue;
+        const revResp = await fetchComTimeout(`https://api.mercadolibre.com/reviews/item/${r.id}`, { headers }).catch(() => null);
+        const rev = revResp && revResp.ok ? await revResp.json().catch(() => null) : null;
+        const nota = rev?.rating_average != null ? Number(rev.rating_average) : null;
+        const reviews = rev?.paging?.total != null ? Number(rev.paging.total) : null;
+        if (nota == null || nota < 4.7 || reviews == null || reviews < 35) continue;
+        itens.push({
+          fonte: "busca_ml_api", loja: "mercadolivre",
+          link: r.permalink, link_origem: r.permalink, produto_url: r.permalink,
+          nome: r.title, titulo: r.title,
+          foto: r.thumbnail ? r.thumbnail.replace(/-I\.jpg/i, "-O.jpg") : null,
+          preco: Number(r.price), nota, reviews_total: reviews,
+          vendidos: r.sold_quantity != null ? Number(r.sold_quantity) : null,
+          condicao_ml: r.condition || null, item_id_ml: r.id,
+          caracteristicas_reais: Array.isArray(r.attributes)
+            ? r.attributes.map((a) => [a.name, a.value_name].filter(Boolean).join(": ")).filter((x) => x.length >= 8).slice(0, 6)
+            : null,
+        });
+        if (itens.length >= 8) break;
+      } catch {}
+    }
+    console.log(`[busca-ml] termo="${termo}" resultados=${resultados.length} aprovados=${itens.length}`);
+    return itens;
+  } catch (erro) {
+    console.warn(`[busca-ml] ${erro.message}`);
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------- mocks
 // Só para --dry-run local, sem segredo e sem rede.
 const MOCK = {
@@ -607,10 +657,10 @@ async function main() {
   }
 
   // 2) Fontes independentes: uma caída não derruba a outra.
-  const [wpp, rss] = await Promise.all([coletarFilaWpp(), coletarRss()]);
+  const [wpp, rss, buscaMl] = await Promise.all([coletarFilaWpp(), coletarRss(), DRY_RUN ? Promise.resolve([]) : coletarBuscaMl()]);
 
   // 3) Dedupe local + teto de 15 por rodada.
-  const itens = intercalar(dedupe(wpp), dedupe(rss), MAX_ENVIO);
+  const itens = intercalar(dedupe(buscaMl), intercalar(dedupe(wpp), dedupe(rss), MAX_ENVIO), MAX_ENVIO);
   const candidatos = dedupe(itens).slice(0, MAX_ENVIO);
   const finais = (await Promise.all(candidatos.map(async (item) => {
     try {
@@ -622,7 +672,7 @@ async function main() {
       return { ...item, nome: item.titulo || null };
     }
   }))).filter(Boolean);
-  console.log(`[coleta] wpp=${wpp.length} rss=${rss.length} -> enviando ${finais.length}`);
+  console.log(`[coleta] buscaMl=${buscaMl.length} wpp=${wpp.length} rss=${rss.length} -> enviando ${finais.length}`);
 
   if (!finais.length) {
     console.log("[coleta] nada com prova/link válido nesta rodada.");
