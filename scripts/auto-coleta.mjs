@@ -464,8 +464,8 @@ async function enviar(itens) {
 async function main() {
   if (!DRY_RUN) await obterTokenGithub();
   if (!DRY_RUN && (!WORKER_URL || !INGEST_TOKEN)) {
-    console.error("Falta autenticação do coletor (OIDC do GitHub Actions).");
-    process.exit(1);
+    console.error("Falta autenticação do coletor; encerrando sem quebrar o selo.");
+    return; // exit 0: coletor nunca quebra o workflow do selo
   }
 
   // 1) Standby primeiro: cheio = nada a fazer nesta rodada.
@@ -498,6 +498,6 @@ async function main() {
 }
 
 main().catch((erro) => {
-  console.error(`[coleta] falha: ${erro.message}`);
-  process.exit(1);
+  console.error(`[coleta] falha (sem quebrar o selo): ${erro.message}`);
+  process.exit(0);
 });
