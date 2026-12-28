@@ -102,7 +102,7 @@ const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
-  status_busca: null, buscas: [] };
+  status_busca: null, buscas: [], resolucoes: [] };
 async function reviewsMl(item) {
   try {
     let atual = item;
@@ -178,6 +178,10 @@ async function idMlDeUrl(urlOriginal) {
         headers: { "User-Agent": "Mozilla/5.0" } }).catch(() => null);
       if (!r) return null;
       final = String(r.url || final);
+      try { const uf = new URL(final);
+        ML_FUNIL.resolucoes.push({ status: r.status, host: uf.hostname.slice(0, 60),
+          caminho: uf.pathname.slice(0, 100), tem_mlb: /MLB-?\d{8,12}/i.test(final) });
+      } catch {}
       try { await r.body?.cancel(); } catch {}
     }
     const catalogo = final.match(/\/p\/(MLB\d{8,12})/i);
@@ -191,7 +195,13 @@ async function idMlDeUrl(urlOriginal) {
       return m ? "MLB" + m[1] : null;
     }
     const m = final.match(/MLB-?(\d{8,12})/i);
-    return m ? "MLB" + m[1] : null;
+    if (m) return "MLB" + m[1];
+    try { const uf = new URL(final);
+      const bruto = uf.searchParams.get("shared_item") || uf.searchParams.get("item_id") || uf.searchParams.get("wid") || "";
+      const mn = String(bruto).match(/^(?:MLB-?)?(\d{8,12})$/i);
+      if (mn) return "MLB" + mn[1];
+    } catch {}
+    return null;
   } catch { return null; }
 }
 async function coletarMlListagem() {
