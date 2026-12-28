@@ -162,7 +162,8 @@ function urlsMlTelegram(html) {
       const limpa = m[0].replace(/[),.;]+$/g, "");
       const u = new URL(limpa);
       if (!/(^|\.)mercadolivre\.com(\.br)?$/i.test(u.hostname)
-        && !/(^|\.)mercadolibre\.com(\.[a-z]{2})?$/i.test(u.hostname)) continue;
+        && !/(^|\.)mercadolibre\.com(\.[a-z]{2})?$/i.test(u.hostname)
+        && !/(^|\.)meli\.la$/i.test(u.hostname)) continue;
       achadas.push(u.toString());
     } catch { continue; }
   }
@@ -172,7 +173,7 @@ async function idMlDeUrl(urlOriginal) {
   try {
     let final = String(urlOriginal || "");
     const u0 = new URL(final);
-    if (/\/sec\//i.test(u0.pathname)) {
+    if (/\/sec\//i.test(u0.pathname) || /(^|\.)meli\.la$/i.test(u0.hostname)) {
       const r = await fetchT(final, { method: "GET", redirect: "follow",
         headers: { "User-Agent": "Mozilla/5.0" } }).catch(() => null);
       if (!r) return null;
