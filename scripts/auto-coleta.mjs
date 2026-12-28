@@ -39,6 +39,11 @@ async function tokenMl() {
   try {
     if (ML_ACCESS_TOKEN) return true;
     if (!ML_CLIENT_ID || !ML_CLIENT_SECRET || !ML_REFRESH_TOKEN) {
+      // Sem secrets no GitHub: token curto do Worker ja conectado ao ML,
+      // so com a autenticacao do coletor. Nenhum segredo no repositorio.
+      const rw = await fetchT(`${WORKER_URL}/api/ml-token-coletor`, { headers: cab() }).catch(() => null);
+      const jw = rw ? await rw.json().catch(() => null) : null;
+      if (rw?.ok && jw?.access_token) { ML_ACCESS_TOKEN = String(jw.access_token); console.log("[ml-oauth] access_token via Worker"); return true; }
       console.warn("[ml-oauth] configure ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REFRESH_TOKEN (ou ML_ACCESS_TOKEN) nos Secrets do GitHub; ML desativado nesta rodada.");
       return false;
     }
