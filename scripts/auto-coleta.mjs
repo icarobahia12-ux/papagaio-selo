@@ -173,10 +173,17 @@ async function coletarMlListagem() {
   let ids = [];
   for (const termo of termos) {
     try {
-      const q = encodeURIComponent(`site:produto.mercadolivre.com.br ${termo}`);
-      const r = await fetchT(`https://html.duckduckgo.com/html/?q=${q}`, { headers: ML_HEADERS, redirect: "follow" });
-      if (!r.ok) { console.warn(`[ml-ddg] HTTP ${r.status} termo="${termo}"`); continue; }
-      const achados = parseCardsMl((await r.text()).slice(0, 1500000));
+      // site: cai no desafio 202 do DDG em IP de datacenter; kl=br-pt sem
+      // site: devolve os mesmos links produto.mercadolivre.com.br/MLB-.
+      let achados = [];
+      for (const consulta of [`site:produto.mercadolivre.com.br ${termo}`, `produto.mercadolivre.com.br ${termo}`]) {
+        const q = encodeURIComponent(consulta);
+        const r = await fetchT(`https://html.duckduckgo.com/html/?q=${q}&kl=br-pt`, { headers: ML_HEADERS, redirect: "follow" });
+        if (!r.ok) { console.warn(`[ml-ddg] HTTP ${r.status} termo="${termo}"`); continue; }
+        achados = parseCardsMl((await r.text()).slice(0, 1500000));
+        if (achados.length) break;
+        await pausa(1500);
+      }
       console.log(`[ml-ddg] termo="${termo}" ids=${achados.length}`);
       ids.push(...achados);
     } catch (e) { console.warn(`[ml-ddg] termo="${termo}": ${e.message}`); }
