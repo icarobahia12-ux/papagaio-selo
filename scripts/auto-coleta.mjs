@@ -342,6 +342,41 @@ function jsonLdProdutos(html) {
   }
   return saida;
 }
+
+async function enriquecerMlApi(item, urlFinal) {
+  const catalogo = urlFinal.match(/\/p\/(MLB\d+)/i)?.[1];
+  const anuncio = urlFinal.match(/(MLB)-?(\d{6,})/i);
+  const id = catalogo || (anuncio ? `MLB${anuncio[2]}` : null);
+  if (!id) return null;
+  const base = catalogo ? `https://api.mercadolibre.com/products/${id}` : `https://api.mercadolibre.com/items/${id}`;
+  const revBase = catalogo ? `https://api.mercadolibre.com/reviews/product/${id}` : `https://api.mercadolibre.com/reviews/item/${id}`;
+  const headers = { "User-Agent": "PapagaioStore/1.0", Accept: "application/json" };
+  const [rItem, rRev] = await Promise.all([
+    fetchComTimeout(base, { headers }).catch(() => null),
+    fetchComTimeout(revBase, { headers }).catch(() => null),
+  ]);
+  const dados = rItem && rItem.ok ? await rItem.json().catch(() => null) : null;
+  const rev = rRev && rRev.ok ? await rRev.json().catch(() => null) : null;
+  if (!dados && !rev) return null;
+  const foto = dados?.pictures?.[0]?.secure_url || dados?.pictures?.[0]?.url
+    || (dados?.thumbnail ? dados.thumbnail.replace(/-I\.jpg/i, "-O.jpg") : null);
+  return {
+    nome: dados?.name || dados?.title || null,
+    foto,
+    preco: dados?.price != null ? Number(dados.price) : null,
+    nota: rev?.rating_average != null ? Number(rev.rating_average) : null,
+    reviews_total: rev?.paging?.total != null ? Number(rev.paging.total)
+      : (rev?.total != null ? Number(rev.total) : null),
+    vendidos: dados?.sold_quantity != null ? Number(dados.sold_quantity) : null,
+    condicao_ml: dados?.condition || null,
+    item_id_ml: id,
+    descricao: dados?.short_description?.content || null,
+    caracteristicas_reais: Array.isArray(dados?.attributes)
+      ? dados.attributes.map((a) => [a.name, a.value_name].filter(Boolean).join(": ")).filter((x) => x.length >= 8).slice(0, 6)
+      : null,
+  };
+}
+
 async function enriquecerItem(item) {
   if (item.nome && item.foto && item.preco != null) return item;
   const resp = await fetchComTimeout(item.link, {
@@ -364,26 +399,29 @@ async function enriquecerItem(item) {
   const reviewsTexto = textoPagina.match(/([\d.]+)\s*(?:avalia[cç][oõ]es|opini[oõ]es|reviews?)/i);
   const vendidosTexto = textoPagina.match(/\+?\s*([\d.]+)\s*(mil\s*)?vendidos?/i);
   const descricao = metaConteudo(html, ["og:description", "description", "twitter:description"]) || prod.description || null;
+  const viaApi = lojaFinal === "mercadolivre" ? await enriquecerMlApi(item, urlFinal).catch(() => null) : null;
   const nome = prod.name || metaConteudo(html, ["og:title", "twitter:title"]) || item.titulo || null;
   return {
     ...item,
     loja: lojaFinal,
     produto_url: urlFinal.split("#")[0],
-    nome: nome ? String(nome).replace(/\s*[|\\-]\s*(Mercado Livre|Shopee).*$/i, "").trim() : null,
+    nome: viaApi?.nome || (nome ? String(nome).replace(/\s*[|\\-]\s*(Mercado Livre|Shopee).*$/i, "").trim() : null),
     titulo: nome || item.titulo || null,
-    foto: imagemLd || metaConteudo(html, ["og:image", "twitter:image"]) || null,
-    preco: offers.price != null ? Number(offers.price)
-      : (precoMeta ? numeroBr(String(precoMeta).replace(/[^\d.,]/g, "")) : null),
-    nota: rating.ratingValue != null ? Number(rating.ratingValue)
-      : (notaTexto ? numeroBr(notaTexto[1]) : null),
-    reviews_total: rating.reviewCount != null ? Number(rating.reviewCount)
+    foto: viaApi?.foto || imagemLd || metaConteudo(html, ["og:image", "twitter:image"]) || null,
+    preco: viaApi?.preco ?? (offers.price != null ? Number(offers.price)
+      : (precoMeta ? numeroBr(String(precoMeta).replace(/[^\d.,]/g, "")) : null)),
+    nota: viaApi?.nota ?? (rating.ratingValue != null ? Number(rating.ratingValue)
+      : (notaTexto ? numeroBr(notaTexto[1]) : null)),
+    reviews_total: viaApi?.reviews_total ?? (rating.reviewCount != null ? Number(rating.reviewCount)
       : (rating.ratingCount != null ? Number(rating.ratingCount)
-        : (reviewsTexto ? numeroBr(reviewsTexto[1]) : null)),
-    vendidos: vendidosTexto ? numeroBr(vendidosTexto[1]) * (/mil/i.test(vendidosTexto[0]) ? 1000 : 1) : null,
+        : (reviewsTexto ? numeroBr(reviewsTexto[1]) : null))),
+    vendidos: viaApi?.vendidos ?? (vendidosTexto ? numeroBr(vendidosTexto[1]) * (/mil/i.test(vendidosTexto[0]) ? 1000 : 1) : null),
+    condicao_ml: viaApi?.condicao_ml || null,
+    item_id_ml: viaApi?.item_id_ml || null,
     descricao,
-    caracteristicas_reais: descricao
+    caracteristicas_reais: (viaApi?.caracteristicas_reais?.length ? viaApi.caracteristicas_reais : null) || (descricao
       ? descricao.split(/[.;•|]/).map((x) => x.trim()).filter((x) => x.length >= 12).slice(0, 6)
-      : null,
+      : null),
   };
 }
 
@@ -573,17 +611,16 @@ async function main() {
   // 3) Dedupe local + teto de 15 por rodada.
   const itens = intercalar(dedupe(wpp), dedupe(rss), MAX_ENVIO);
   const candidatos = dedupe(itens).slice(0, MAX_ENVIO);
-  const finais = [];
-  for (const item of candidatos) {
+  const finais = (await Promise.all(candidatos.map(async (item) => {
     try {
       const e = DRY_RUN ? item : await enriquecerItem(item);
-      // Manda mesmo incompleto: o ingest registra o motivo exato no diag.
-      finais.push(e);
       if (!(e.nome && e.foto && e.preco != null)) console.log(`[enriquecer] incompleto nome=${!!e.nome} foto=${!!e.foto} preco=${e.preco}: ${item.link}`);
+      return e; // manda mesmo incompleto: ingest registra motivo exato
     } catch (erro) {
       console.warn(`[enriquecer] ${item.link}: ${erro.message}`);
+      return { ...item, nome: item.titulo || null };
     }
-  }
+  }))).filter(Boolean);
   console.log(`[coleta] wpp=${wpp.length} rss=${rss.length} -> enviando ${finais.length}`);
 
   if (!finais.length) {
