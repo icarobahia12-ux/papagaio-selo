@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v218 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v219 (GitHub Actions, Node 20, sem dependências).
 // ML: OAuth oficial (ML_CLIENT_ID/SECRET/REFRESH_TOKEN ou ACCESS_TOKEN),
-// search price=79.9-149.9 sort=sold_quantity_desc limit=30, depois
+// search termos demonstráveis sort=sold_quantity_desc limit=50 sem preço URL, depois
 // /items + /reviews/item sequencial com Bearer. Sem secrets: log claro,
 // ML desativado na rodada, exit 0. Sem DDG/scraping/login.
 // Shopee: 1 GraphQL productOfferV2 listType2/sortType2/limit50/page1 via
@@ -87,10 +87,11 @@ function dedupe(itens) {
 }
 
 // ---- ML: busca oficial OAuth ----
-const ML_TERMOS = ["organizador dobravel", "pochete perna bolsos", "organizador pia cozinha",
-  "suporte articulado celular", "luminaria sensor movimento", "mini seladora portatil",
-  "dispensador automatico", "cortador legumes multifuncional", "kit organizador mala viagem",
-  "garrafa termica display", "bolsa transversal antirroubo", "necessaire organizadora compartimentos"];
+const ML_TERMOS = ["kit potes hermeticos", "organizador giratorio", "mini aspirador portatil",
+  "luminaria sensor presenca", "moedor eletrico", "pistola massageadora", "umidificador difusor",
+  "lixeira sensor automatico", "escova limpeza eletrica", "garrafa termica inox"];
+const ML_FUNIL = { encontrados: 0, descartados_preco: 0, descartados_nota_reviews: 0,
+  descartados_ganho: 0, enviados_worker: 0, aprovados_worker: 0 };
 // Extrai IDs MLB (compatibilidade dry-run).
 function parseCardsMl(html) {
   const ids = [], vistos = new Set();
@@ -112,14 +113,27 @@ function parseCardsMl(html) {
 }
 async function reviewsMl(item) {
   try {
-    if (item.nota != null && item.reviews_total != null) return item;
+    let atual = item;
     const r = await fetchT(`https://api.mercadolibre.com/reviews/item/${item.item_id_ml}`,
       { headers: mlCab() }).catch(() => null);
-    if (!r || !r.ok) { if (r) console.warn(`[ml-reviews] ${item.item_id_ml} HTTP ${r.status}`); return item; }
-    const j = await r.json().catch(() => null);
-    const total = j?.paging?.total ?? j?.total ?? null;
-    return { ...item, nota: item.nota ?? (j?.rating_average != null ? Number(j.rating_average) : null),
-      reviews_total: item.reviews_total ?? (total != null ? Number(total) : null) };
+    if (r?.ok) {
+      const j = await r.json().catch(() => null);
+      const total = j?.paging?.total ?? j?.total ?? null;
+      atual = { ...atual, nota: j?.rating_average != null ? Number(j.rating_average) : atual.nota,
+        reviews_total: total != null ? Number(total) : atual.reviews_total };
+    } else if (r) console.warn(`[ml-reviews] ${item.item_id_ml} HTTP ${r.status}`);
+    // Catálogo: item com poucas reviews usa nota/total reais do produto.
+    if ((atual.reviews_total == null || atual.reviews_total < 35) && txt(item.catalog_product_id)) {
+      const rc = await fetchT(`https://api.mercadolibre.com/reviews/catalog_product/${item.catalog_product_id}`,
+        { headers: mlCab() }).catch(() => null);
+      if (rc?.ok) {
+        const jc = await rc.json().catch(() => null);
+        const totalC = jc?.paging?.total ?? jc?.total ?? null;
+        if (jc?.rating_average != null) atual = { ...atual, nota: Number(jc.rating_average) };
+        if (totalC != null) atual = { ...atual, reviews_total: Number(totalC) };
+      } else if (rc) console.warn(`[ml-reviews-catalogo] ${item.catalog_product_id} HTTP ${rc.status}`);
+    }
+    return atual;
   } catch { return item; }
 }
 async function itemMlApi(id) {
@@ -141,7 +155,7 @@ async function itemMlApi(id) {
       vendidos: x.sold_quantity != null ? Number(x.sold_quantity) : null,
       ganho_estimado: Math.round(Number(x.price) * 0.12 * 100) / 100,
       link: x.permalink, produto_url: String(x.permalink).split("?")[0],
-      item_id_ml: "MLB" + numero, condicao_ml: x.condition || null,
+      item_id_ml: "MLB" + numero, catalog_product_id: txt(x.catalog_product_id), condicao_ml: x.condition || null,
       caracteristicas_reais: Array.isArray(x.attributes)
         ? x.attributes.map((a) => [a?.name, a?.value_name].filter(Boolean).join(": ")).filter((s) => s.length >= 8).slice(0, 6)
         : [x.title] };
@@ -157,13 +171,13 @@ async function coletarMlListagem() {
   let ids = [];
   for (const termo of termos) {
     try {
-      const q = new URLSearchParams({ q: termo, price: "79.9-149.9", sort: "sold_quantity_desc", limit: "30" });
+      const q = new URLSearchParams({ q: termo, sort: "sold_quantity_desc", limit: "50" });
       const r = await fetchT(`https://api.mercadolibre.com/sites/MLB/search?${q}`, { headers: mlCab() }).catch(() => null);
       if (!r?.ok) { console.warn(`[ml-search] HTTP ${r?.status || "rede"} termo="${termo}"`); continue; }
       const j = await r.json().catch(() => null);
       const achados = (Array.isArray(j?.results) ? j.results : []).map((x) => String(x?.id || ""))
         .filter((id) => /^MLB\d+$/.test(id));
-      console.log(`[ml-search] termo="${termo}" ids=${achados.length}`);
+      ML_FUNIL.encontrados += achados.length; console.log(`[ml-search] termo="${termo}" ids=${achados.length}`);
       ids.push(...achados);
     } catch (e) { console.warn(`[ml-search] termo="${termo}": ${e.message}`); }
     if (ids.length >= 20) break;
@@ -175,7 +189,12 @@ async function coletarMlListagem() {
     try {
       const item = await itemMlApi(id);
       if (item && preFiltro(item).ok) out.push(item);
-      else if (item) console.warn(`[ml] ${id} reprovado ${preFiltro(item).motivos.join(",")}`);
+      else if (item) {
+        if (!(item.preco >= 79.9 && item.preco <= 149.9)) ML_FUNIL.descartados_preco++;
+        else if (!(item.nota >= 4.7 && item.reviews_total >= 35)) ML_FUNIL.descartados_nota_reviews++;
+        else if (!(Number(item.ganho_estimado) >= 8)) ML_FUNIL.descartados_ganho++;
+        console.warn(`[ml] ${id} reprovado ${preFiltro(item).motivos.join(",")}`);
+      }
     } catch { continue; }
     if (out.length >= MAX) break;
     await pausa(1500);
@@ -224,9 +243,15 @@ async function main() {
     try { if (finais.length < MAX && i < b.length && preFiltro(b[i]).ok) finais.push(b[i]); } catch {}
   }
   console.log(`[coleta] shopee=${a.length} ml=${b.length} enviando=${finais.length}`);
-  if (!finais.length) return;
+  ML_FUNIL.enviados_worker = finais.filter((i) => i.loja === "mercadolivre").length;
+  if (!finais.length) { console.log(`[ML FUNIL] encontrados=${ML_FUNIL.encontrados} | descartados_preco=${ML_FUNIL.descartados_preco} | descartados_nota_reviews=${ML_FUNIL.descartados_nota_reviews} | descartados_ganho=${ML_FUNIL.descartados_ganho} | enviados_worker=0 | aprovados_worker=0`); return; }
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v218", coletado_em: new Date().toISOString(), itens: finais }) });
-  console.log(`[ingest] HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 300)}`);
+    body: JSON.stringify({ origem: "coletor-github-v219", coletado_em: new Date().toISOString(), itens: finais }) });
+  const corpoIngest = await r.text().catch(() => "");
+  console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
+  try { const ji = JSON.parse(corpoIngest);
+    ML_FUNIL.aprovados_worker = Number(ji?.aceitos_ml ?? ji?.aprovados_ml ?? ji?.ml_aceitos ?? 0) || 0;
+  } catch {}
+  console.log(`[ML FUNIL] encontrados=${ML_FUNIL.encontrados} | descartados_preco=${ML_FUNIL.descartados_preco} | descartados_nota_reviews=${ML_FUNIL.descartados_nota_reviews} | descartados_ganho=${ML_FUNIL.descartados_ganho} | enviados_worker=${ML_FUNIL.enviados_worker} | aprovados_worker=${ML_FUNIL.aprovados_worker}`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
