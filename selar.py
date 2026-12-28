@@ -16,13 +16,29 @@ def progresso(pid, fase, pct):
         req = urllib.request.Request(PAGES+"/api/video/progresso", data=corpo, method="POST", headers={"content-type":"application/json"})
         urllib.request.urlopen(req, timeout=30).read()
     except Exception: pass
+def coletar():
+    # Coletor de produtos no mesmo workflow do selo (integracao sem
+    # permissao para criar workflow novo). Falha aqui nunca quebra o selo.
+    try:
+        env = dict(os.environ)
+        env["INGEST_TOKEN"] = os.environ.get("SELO_TOKEN", "")
+        env["WORKER_URL"] = API
+        r = subprocess.run(["node", "scripts/auto-coleta.mjs"], env=env,
+                           capture_output=True, text=True, timeout=480)
+        print("coletor rc", r.returncode)
+        print((r.stdout or "")[-2000:])
+        if r.returncode != 0:
+            print("coletor erro", (r.stderr or "")[-1000:])
+    except Exception as e:
+        print("coletor falhou", e)
+
 estado = json.loads(get(API+"/estado"))
 def pend(p):
     if p.get("selo_pendente") or p.get("video_status")=="selo_pendente": return True
     return (p.get("upload_status") or {}).get("estado")=="selo_pendente"
 pendentes = [p for p in estado.get("produtos",[]) if pend(p) and p.get("video") and p.get("status") not in ("excluido","postado","corrente")]
 if not pendentes:
-    print("sem selo pendente"); sys.exit(0)
+    print("sem selo pendente"); coletar(); sys.exit(0)
 for p in pendentes:
     pid = p["id"]; orig = f"{TMP}/{pid}-orig.mp4"; selo = f"{TMP}/{pid}-selo.mp4"
     progresso(pid,"Baixando o vídeo",5)
@@ -44,3 +60,4 @@ for p in pendentes:
     out = json.loads(urllib.request.urlopen(req,timeout=120).read())
     progresso(pid,"Selo aplicado — conferindo o vídeo",90)
     print(pid, "selado ->", out.get("etapa"), out.get("numero"))
+coletar()
