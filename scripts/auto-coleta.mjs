@@ -298,9 +298,10 @@ function itensDaFilaWpp(dados) {
           fonte: "whatsapp_fila_bruta",
           loja,
           link,
-          titulo: null,
-          texto_original: String(texto).trim() || null,
-          prova: null, // sem prova no coletor; Worker confere/enriquece
+          link_origem: link,
+          titulo: (typeof bruto === "object" && bruto?.titulo) || null,
+          texto_original: String(texto).trim() || (typeof bruto === "object" ? bruto?.titulo : null) || null,
+          prova: null,
         });
       }
     } catch (erro) {
@@ -308,6 +309,82 @@ function itensDaFilaWpp(dados) {
     }
   }
   return itens;
+}
+
+
+// ------------------------------------------------- enriquecimento real
+// Link cru da fila nao tem nome/foto/preco: o ingest rejeita. Aqui o
+// coletor (runner do GitHub, IP diferente do Worker) abre a pagina real
+// do anuncio e extrai so fato literal: og:title/og:image, JSON-LD
+// (offers.price, aggregateRating) e meta tags. Nada inventado.
+function metaConteudo(html, nomes) {
+  for (const nome of nomes) {
+    const re = new RegExp(`<meta[^>]+(?:property|name|itemprop)=["']${nome}["'][^>]*>`, "i");
+    const tag = html.match(re)?.[0];
+    const c = tag?.match(/content=["']([^"']+)["']/i)?.[1];
+    if (c) return decodificarEntidades(c).trim();
+  }
+  return null;
+}
+function jsonLdProdutos(html) {
+  const saida = [];
+  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      const dados = JSON.parse(m[1].trim());
+      const pilha = Array.isArray(dados) ? [...dados] : [dados];
+      while (pilha.length) {
+        const o = pilha.pop();
+        if (!o || typeof o !== "object") continue;
+        if (o["@graph"]) pilha.push(...[].concat(o["@graph"]));
+        if (/product/i.test(String(o["@type"] || "")) || o.offers || o.aggregateRating) saida.push(o);
+      }
+    } catch {}
+  }
+  return saida;
+}
+async function enriquecerItem(item) {
+  if (item.nome && item.foto && item.preco != null) return item;
+  const resp = await fetchComTimeout(item.link, {
+    redirect: "follow",
+    headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36",
+      "Accept-Language": "pt-BR,pt;q=0.9" },
+  });
+  const urlFinal = resp.url || item.link;
+  const html = (await resp.text()).slice(0, 900000);
+  const lojaFinal = lojaDoLink(urlFinal) || item.loja;
+  const produtos = jsonLdProdutos(html);
+  const prod = produtos[0] || {};
+  const offers = Array.isArray(prod.offers) ? prod.offers[0] : (prod.offers || {});
+  const rating = prod.aggregateRating || {};
+  const imagemLd = Array.isArray(prod.image) ? prod.image[0] : prod.image;
+  const textoPagina = textoLimpo(html.slice(0, 400000));
+  const precoMeta = metaConteudo(html, ["product:price:amount", "og:price:amount", "twitter:data1", "price"]);
+  const notaTexto = textoPagina.match(/(\d[,.]\d)\s*(?:de\s*5|\/\s*5|estrelas?)/i)
+    || textoPagina.match(/(?:nota|avalia[cç][aã]o)\s*(?:de\s*)?(\d[,.]\d)/i);
+  const reviewsTexto = textoPagina.match(/([\d.]+)\s*(?:avalia[cç][oõ]es|opini[oõ]es|reviews?)/i);
+  const vendidosTexto = textoPagina.match(/\+?\s*([\d.]+)\s*(mil\s*)?vendidos?/i);
+  const descricao = metaConteudo(html, ["og:description", "description", "twitter:description"]) || prod.description || null;
+  const nome = prod.name || metaConteudo(html, ["og:title", "twitter:title"]) || item.titulo || null;
+  return {
+    ...item,
+    loja: lojaFinal,
+    produto_url: urlFinal.split("#")[0],
+    nome: nome ? String(nome).replace(/\s*[|\\-]\s*(Mercado Livre|Shopee).*$/i, "").trim() : null,
+    titulo: nome || item.titulo || null,
+    foto: imagemLd || metaConteudo(html, ["og:image", "twitter:image"]) || null,
+    preco: offers.price != null ? Number(offers.price)
+      : (precoMeta ? numeroBr(String(precoMeta).replace(/[^\d.,]/g, "")) : null),
+    nota: rating.ratingValue != null ? Number(rating.ratingValue)
+      : (notaTexto ? numeroBr(notaTexto[1]) : null),
+    reviews_total: rating.reviewCount != null ? Number(rating.reviewCount)
+      : (rating.ratingCount != null ? Number(rating.ratingCount)
+        : (reviewsTexto ? numeroBr(reviewsTexto[1]) : null)),
+    vendidos: vendidosTexto ? numeroBr(vendidosTexto[1]) * (/mil/i.test(vendidosTexto[0]) ? 1000 : 1) : null,
+    descricao,
+    caracteristicas_reais: descricao
+      ? descricao.split(/[.;•|]/).map((x) => x.trim()).filter((x) => x.length >= 12).slice(0, 6)
+      : null,
+  };
 }
 
 // ---------------------------------------------------------------- mocks
@@ -408,7 +485,15 @@ async function coletarRss() {
             fonte: `rss_${consulta.fonte}`,
             loja,
             link: item.link,
+            link_origem: item.link,
+            produto_url: item.link,
             titulo: item.titulo,
+            nome: item.titulo,
+            foto: prova.foto,
+            preco: prova.preco,
+            nota: prova.nota,
+            reviews_total: prova.reviews,
+            vendidos: prova.vendidos,
             texto_original: item.descricao || null,
             termo: consulta.termo,
             tipo_termo: consulta.tipo,
@@ -487,7 +572,17 @@ async function main() {
 
   // 3) Dedupe local + teto de 15 por rodada.
   const itens = intercalar(dedupe(wpp), dedupe(rss), MAX_ENVIO);
-  const finais = dedupe(itens).slice(0, MAX_ENVIO);
+  const candidatos = dedupe(itens).slice(0, MAX_ENVIO);
+  const finais = [];
+  for (const item of candidatos) {
+    try {
+      const e = DRY_RUN ? item : await enriquecerItem(item);
+      if (e.nome && e.foto && e.preco != null) finais.push(e);
+      else console.log(`[enriquecer] sem nome/foto/preco real: ${item.link}`);
+    } catch (erro) {
+      console.warn(`[enriquecer] ${item.link}: ${erro.message}`);
+    }
+  }
   console.log(`[coleta] wpp=${wpp.length} rss=${rss.length} -> enviando ${finais.length}`);
 
   if (!finais.length) {
