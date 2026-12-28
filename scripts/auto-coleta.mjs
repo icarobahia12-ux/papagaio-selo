@@ -577,8 +577,9 @@ async function main() {
   for (const item of candidatos) {
     try {
       const e = DRY_RUN ? item : await enriquecerItem(item);
-      if (e.nome && e.foto && e.preco != null) finais.push(e);
-      else console.log(`[enriquecer] sem nome/foto/preco real: ${item.link}`);
+      // Manda mesmo incompleto: o ingest registra o motivo exato no diag.
+      finais.push(e);
+      if (!(e.nome && e.foto && e.preco != null)) console.log(`[enriquecer] incompleto nome=${!!e.nome} foto=${!!e.foto} preco=${e.preco}: ${item.link}`);
     } catch (erro) {
       console.warn(`[enriquecer] ${item.link}: ${erro.message}`);
     }
