@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v263-ml-html: prova ML pelo runner (HTML canonico
+// Coletor Papagaio Store v264-fontes: Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
 // /p/{catalogId} so p/ campo nulo, teto 10/rodada, diag html_*) + rotacao
 // Shopee demonstrável padrao pochete intercalada (cursor termo+pagina).
 // Base v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
@@ -199,7 +199,13 @@ function dedupe(itens) {
 
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/promonoalvo_achadinhos", "https://t.me/s/GrupoPromoZilla", "https://t.me/s/promobit"];
+// v264 canais publicos verificados 29/12/2026 (sem login). Link de
+// terceiro so extrai anuncio/titulo/preco; final e reconvertido nosso.
+const SHOPEE_TG_CANAIS = ["achadinhosmamamiseller", "acheipracasa_ofertas",
+  "achadinhosdapia", "casapraticaofertas_br"];
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
+let CANDIDATOS_SHOPEE = [], CANDIDATOS_SHOPEE_ACK = [], TENDENCIAS = [];
+let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [];
 let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "organizador", devido: true };
 // v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
 // idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
@@ -208,7 +214,7 @@ const SHOPEE_KEYWORDS = ["organizador", "pochete de perna", "garrafa térmica",
   "bolsa transversal antirroubo", "balança digital", "mochila antirroubo",
   "umidificador", "organizador viagem", "mini processador",
   "suporte organizador", "escova elétrica limpeza", "colete peitoral"];
-const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {};
+const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {}, TG_SHP_DESCARTADOS = {};
 const contarDescarte = (mapa, motivo) => { mapa[motivo] = (mapa[motivo] || 0) + 1; };
 // Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
 const DIAG_ML = { dup: 0, sem_id: 0, http: 0, sem_preco: 0, faixa_preco: 0, review: 0, comissao: 0, outros: 0 };
@@ -241,7 +247,13 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
-  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_keyword: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS, diag_ml: DIAG_ML, diag_shp: DIAG_SHP };
+  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_keyword: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS, diag_ml: DIAG_ML, diag_shp: DIAG_SHP,
+  tg_shopee_canais: SHOPEE_TG_CANAIS.length, tg_shopee_canais_ok: 0, tg_shopee_posts: 0,
+  tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
+  tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
+  wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0,
+  yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0 };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
 function itemMlDeDados(d) {
   const preco = d.preco != null ? Number(d.preco) : null;
@@ -629,6 +641,184 @@ function ofertasMlTelegram(html, limitePosts = 50) {
   }
   return [...porUrl.values()];
 }
+
+const normFonte = (t) => String(t || "").toLowerCase().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+const PASSIVO_FONTE = /\b(camiseta|camisa social|blusa|vestido|calca jeans|legging|bermuda|saia|jaqueta|moletom|tenis|sapato|sandalia|chinelo|bota|relogio|smartwatch|joia|semijoia|bijuteria|colar|brinco|anel|capinha|capa de celular|serum|perfume|creme|maquiagem|batom|suplemento|ebook|curso|livro|sofa|guarda roupa|armario|estante|colchao)\b/;
+function tituloBloqueadoFonte(titulo) {
+  const n = normFonte(titulo);
+  if (!n) return true;
+  const contextoDemo = /\b(organizador|suporte|sapateira|dispenser|porta)\b/.test(n);
+  if (PASSIVO_FONTE.test(n) && !contextoDemo) return true;
+  return false;
+}
+function scoreFonte(titulo, preco) {
+  const n = normFonte(titulo);
+  let score = 0;
+  if (/pochete|bolsa transversal|bolsa tiracolo|mochila antirroubo|colete|carteira porta|organizador de viagem|bolsa organizadora|necessaire organizadora|bolsos|compartimento|divisoria|antirroubo|de perna|de cintura|peitoral/.test(n)) score += 45;
+  if (/giratorio|dobravel|magnetico|retratil|portatil|sem fio|organizador|dispenser|automatico|eletric|recarregavel|sensor|ajustavel|multifuncional|aspirador|vaporizador|massageador|suporte|escorredor|ralador|hermetico|sanduicheira|ventilador/.test(n)) score += 35;
+  if (preco != null && preco >= 29.9 && preco <= 119.9) score += 20;
+  return score;
+}
+function ofertasShopeeTelegram(html, canal = "", limitePosts = 25) {
+  const bruto = String(html || "");
+  const posts = bruto.split(/tgme_widget_message_wrap/).slice(1);
+  const blocos = posts.length ? posts.slice(-Math.max(0, limitePosts)) : [bruto];
+  const achadas = [];
+  for (const bloco of blocos) {
+    try {
+      const ini = bloco.indexOf("tgme_widget_message_text");
+      let trecho = bloco;
+      if (ini >= 0) {
+        const abertura = bloco.indexOf(">", ini);
+        const resto = abertura >= 0 ? bloco.slice(abertura + 1) : bloco.slice(ini);
+        const fim = resto.search(/tgme_widget_message_(footer|views|date|info|reactions|reply)/i);
+        trecho = fim > 0 ? resto.slice(0, fim) : resto;
+      }
+      const textoTodo = textoHtmlTelegram(trecho);
+      const anchors = [...dec(trecho).matchAll(/href="(https?:\/\/[^"]+)"/gi)];
+      const urls = anchors.map((m) => ({ url: m[1], indice: m.index || 0 }));
+      for (const m of dec(trecho).matchAll(/https?:\/\/[^\s"'<>\\]+/gi))
+        if (!urls.some((x) => x.url === m[0])) urls.push({ url: m[0], indice: m.index || 0 });
+      for (const itemUrl of urls) {
+        let u;
+        try { u = new URL(itemUrl.url.replace(/[),.;]+$/g, "")); } catch { continue; }
+        const host = u.hostname.toLowerCase();
+        if (!["s.shopee.com.br", "shopee.com.br", "www.shopee.com.br", "shopee.achados.me"].includes(host)) continue;
+        if (host.includes("shopee.com.br") && host !== "s.shopee.com.br"
+          && !/\/(product\/\d+\/\d+|[^?#]*-i\.\d+\.\d+)/i.test(u.pathname)) continue;
+        const antesHtml = trecho.slice(Math.max(0, itemUrl.indice - 1400), itemUrl.indice);
+        const textoAntes = textoHtmlTelegram(antesHtml);
+        const titulo = tituloTelegram(textoAntes) || tituloTelegram(textoTodo);
+        const preco = precoTelegram(textoAntes) ?? (urls.length === 1 ? precoTelegram(textoTodo) : null);
+        achadas.push({ link: u.toString(), titulo, preco_anunciado: preco,
+          fonte: "telegram_shopee", canal, score: scoreFonte(titulo, preco),
+          texto_post: textoTodo.slice(0, 800) });
+      }
+    } catch { continue; }
+  }
+  const porChave = new Map();
+  for (const o of achadas) {
+    const chave = o.link.toLowerCase();
+    const antiga = porChave.get(chave);
+    if (!antiga || (o.score || 0) > (antiga.score || 0)) porChave.set(chave, o);
+  }
+  return [...porChave.values()];
+}
+async function coletarTelegramShopee() {
+  const todos = [];
+  for (const canal of SHOPEE_TG_CANAIS) {
+    try {
+      const r = await fetchT(`https://t.me/s/${canal}`, { timeoutMs: 8000,
+        headers: { "User-Agent": UA_NAVEGADOR, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
+      if (!r?.ok) { contarDescarte(TG_SHP_DESCARTADOS, `http_${r?.status || "rede"}`); continue; }
+      const html = await r.text().catch(() => "");
+      const posts = Math.min(25, idsPostsTelegram(html).length);
+      const ofertas = ofertasShopeeTelegram(html, canal, 25);
+      ML_FUNIL.tg_shopee_canais_ok++; ML_FUNIL.tg_shopee_posts += posts;
+      ML_FUNIL.tg_shopee_links += ofertas.length;
+      let aceitas = 0;
+      for (const o of ofertas) {
+        if (!o.titulo || o.titulo.length < 8) { contarDescarte(TG_SHP_DESCARTADOS, "sem_titulo"); continue; }
+        if (tituloBloqueadoFonte(o.titulo)) { contarDescarte(TG_SHP_DESCARTADOS, "categoria_bloqueada_passiva"); continue; }
+        if (o.preco_anunciado != null && (o.preco_anunciado < 29.9 || o.preco_anunciado > 119.9)) {
+          contarDescarte(TG_SHP_DESCARTADOS, "preco_fora_faixa"); continue;
+        }
+        if (o.preco_anunciado != null) ML_FUNIL.tg_shopee_preco_faixa++;
+        todos.push(o); aceitas++;
+      }
+      console.log(`[tg-shopee] canal=${canal} posts=${posts} links=${ofertas.length} aceitas=${aceitas}`);
+    } catch (e) { contarDescarte(TG_SHP_DESCARTADOS, "erro_canal"); }
+    await pausa(250);
+  }
+  const mapa = new Map();
+  for (const o of todos.sort((a, b) => (b.score || 0) - (a.score || 0))) {
+    const chave = normFonte(o.titulo).slice(0, 120);
+    if (mapa.has(o.link) || mapa.has(chave)) { contarDescarte(TG_SHP_DESCARTADOS, "duplicado"); continue; }
+    mapa.set(o.link, o); mapa.set(chave, o);
+  }
+  const unicos = [...new Set(mapa.values())].slice(0, 9);
+  CANDIDATOS_SHOPEE.push(...unicos);
+  ML_FUNIL.tg_shopee_enfileirados = unicos.length;
+  return unicos;
+}
+const TERMOS_TENDENCIA = ["pochete de perna", "bolsa transversal antirroubo",
+  "mochila antirroubo", "organizador giratorio", "organizador de viagem",
+  "escova eletrica limpeza", "garrafa termica", "suporte organizador",
+  "mini processador", "balanca digital", "umidificador", "colete peitoral",
+  "escorredor de louca", "ralador giratorio", "pote hermetico",
+  "bomba eletrica vacuo", "sanduicheira eletrica", "ventilador luminaria",
+  "porta temperos giratorio", "aspirador portatil", "massageador eletrico",
+  "luminaria sensor", "dispenser automatico", "saboneteira automatica"];
+function termosTendenciaDeTitulos(titulos, fonte) {
+  const mapa = new Map();
+  for (const titulo of titulos || []) {
+    const n = normFonte(titulo);
+    if (tituloBloqueadoFonte(titulo)) continue;
+    for (const termo of TERMOS_TENDENCIA) {
+      if (!n.includes(termo)) continue;
+      const atual = mapa.get(termo) || { termo, fonte, score: 0 };
+      atual.score = Math.min(30, atual.score + 10);
+      mapa.set(termo, atual);
+    }
+  }
+  return [...mapa.values()];
+}
+function titulosRss(xml) {
+  return [...String(xml || "").matchAll(/<(?:media:)?title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/(?:media:)?title>/gi)]
+    .map((m) => dec(m[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim())
+    .filter((t) => t.length >= 8 && !/^(youtube|pinterest|shopee)$/i.test(t)).slice(0, 40);
+}
+async function coletarTendenciasRss() {
+  const termos = [];
+  for (const handle of ["oachadosdodia", "achadinhosdapiaoficial"]) {
+    try {
+      const pagina = await fetchT(`https://www.youtube.com/@${handle}`, { timeoutMs: 8000,
+        headers: { "User-Agent": UA_NAVEGADOR, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
+      const html = pagina?.ok ? await pagina.text().catch(() => "") : "";
+      const channelId = (html.match(/"channelId":"(UC[A-Za-z0-9_-]{20,})"/)
+        || html.match(/"externalId":"(UC[A-Za-z0-9_-]{20,})"/)
+        || html.match(/youtube\.com\/channel\/(UC[A-Za-z0-9_-]{20,})/) || [])[1];
+      if (!channelId) continue;
+      const rss = await fetchT(`https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`,
+        { timeoutMs: 8000, headers: { "User-Agent": UA_NAVEGADOR, Accept: "application/atom+xml,text/xml" } }).catch(() => null);
+      if (!rss?.ok) continue;
+      const xml = await rss.text().catch(() => "");
+      ML_FUNIL.yt_rss_ok++;
+      termos.push(...termosTendenciaDeTitulos(titulosRss(xml), `youtube_rss_${handle}`));
+    } catch {}
+    await pausa(250);
+  }
+  try {
+    const rss = await fetchT("https://www.pinterest.com/mofdomingues0239/shopee.rss",
+      { timeoutMs: 8000, headers: { "User-Agent": UA_NAVEGADOR, Accept: "application/rss+xml,text/xml" } }).catch(() => null);
+    if (rss?.ok) {
+      const xml = await rss.text().catch(() => "");
+      const titulos = titulosRss(xml);
+      if (titulos.length) ML_FUNIL.pin_rss_ok++;
+      termos.push(...termosTendenciaDeTitulos(titulos, "pinterest_rss_board_shopee"));
+    }
+  } catch {}
+  const mapa = new Map();
+  for (const t of termos) {
+    const atual = mapa.get(t.termo);
+    if (!atual || t.score > atual.score) mapa.set(t.termo, t);
+    else atual.score = Math.min(40, atual.score + 5);
+  }
+  TENDENCIAS = [...mapa.values()].sort((a, b) => b.score - a.score).slice(0, 20);
+  ML_FUNIL.tendencias_termos = TENDENCIAS.length;
+  console.log(`[tendencias] yt_ok=${ML_FUNIL.yt_rss_ok}/${ML_FUNIL.yt_rss_fontes} pin_ok=${ML_FUNIL.pin_rss_ok}/${ML_FUNIL.pin_rss_fontes} termos=${TENDENCIAS.length}`);
+  return TENDENCIAS;
+}
+function selecionarProcesso6(itens) {
+  const lista = Array.isArray(itens) ? itens : [];
+  const loja = (x) => x.loja || (/shopee/i.test(String(x.link || "")) ? "shopee"
+    : /mercadolivre|meli\.la|ml\.achados/i.test(String(x.link || "")) ? "mercadolivre" : "outro");
+  const marcados = lista.filter((x) => x.processo6);
+  const fonte = marcados.length ? marcados : lista;
+  return { shopee: fonte.filter((x) => loja(x) === "shopee").slice(0, 3),
+    mercadolivre: fonte.filter((x) => loja(x) === "mercadolivre").slice(0, 3) };
+}
 const idsPostsTelegram = (html) => [...String(html || "").matchAll(/data-post="[^"/]+\/(\d+)"/g)].map((m) => Number(m[1]));
 // Redirect manual ate 6 saltos lendo Location; HTML 200 intermediario
 // (/sec/, /social/, canais) e varrido por catalogo/item. Nao chama API.
@@ -736,25 +926,51 @@ async function processarResolvidasMl(resolvidas, tetoLocal) {
   }
   return out;
 }
-async function coletarMlWhatsApp() {
+async function coletarFilaWhatsAppProcesso6() {
   try {
     const r = await fetchT(`${WORKER_URL}/api/fila-bruta-wpp`, { headers: cab() }).catch(() => null);
     const j = r?.ok ? await r.json().catch(() => null) : null;
-    const fila = (Array.isArray(j?.itens) ? j.itens : [])
-      .filter((x) => x && (x.loja === "mercadolivre" || /mercadolivre|meli\.la|ml\.achados/i.test(String(x.link || ""))))
-      .slice(0, 10);
-    ML_FUNIL.ml_wpp = fila.length;
+    const itens = Array.isArray(j?.itens) ? j.itens : [];
+    const processo = selecionarProcesso6(itens);
+    ML_FUNIL.wpp_fila_total = Number(j?.total) || itens.length;
+    ML_FUNIL.wpp_processo_shopee = processo.shopee.length;
+    ML_FUNIL.wpp_processo_ml = processo.mercadolivre.length;
+    ML_FUNIL.ml_wpp = processo.mercadolivre.length;
+    for (const x of processo.shopee) {
+      const titulo = txt(x.titulo);
+      const preco = x.preco_anunciado != null ? Number(x.preco_anunciado) : null;
+      if (titulo && !tituloBloqueadoFonte(titulo)
+        && !(preco != null && (preco < 29.9 || preco > 119.9))) {
+        CANDIDATOS_SHOPEE.push({ link: String(x.link || ""), titulo,
+          preco_anunciado: preco, fonte: "whatsapp_shopee", grupo: x.grupo || null,
+          score: scoreFonte(titulo, preco) });
+        ML_FUNIL.wpp_shopee_enfileirados++;
+      }
+      ML_WPP_ACK.push({ link: String(x.link || ""), id: "", motivo: "processo6_shopee_candidato" });
+    }
+    WPP_ML_OFERTAS = processo.mercadolivre.map((x) => ({
+      url: String(x.link || ""), texto_post: String(x.titulo || ""),
+      preco_tg: x.preco_anunciado != null ? Number(x.preco_anunciado) : null,
+      titulo_tg: txt(x.titulo), fonte_wpp: true }));
+    // ACK ML so se token ja provado; sem token fica na fila p/ proxima.
+    if (ML_TOKEN_CACHE || ML_ACCESS_TOKEN) {
+      for (const x of processo.mercadolivre)
+        ML_WPP_ACK.push({ link: String(x.link || ""), id: "", motivo: "processo6_ml_avaliado" });
+    } else {
+      WPP_ML_OFERTAS = [];
+    }
+    console.log(`[wpp-processo6] fila=${ML_FUNIL.wpp_fila_total} shopee=${processo.shopee.length} ml=${processo.mercadolivre.length} ack=${ML_WPP_ACK.length}`);
+    return processo;
+  } catch (e) {
+    console.warn(`[wpp-processo6] ${String(e?.message || e).slice(0, 80)}`);
+    return { shopee: [], mercadolivre: [] };
+  }
+}
+async function coletarMlWhatsApp() {
+  try {
     const resolvidas = [];
-    for (const x of fila) {
-      let motivo = "processado_coletor";
-      try {
-        const oferta = { url: String(x.link || ""), texto_post: String(x.titulo || ""),
-          preco_tg: null, titulo_tg: txt(x.titulo), fonte_wpp: true };
-        const resolvida = await resolverOfertaMl(oferta, false);
-        resolvidas.push(resolvida);
-        motivo = resolvida.catalog_id || resolvida.item_id ? "avaliado_coletor" : "sem_id_ml";
-      } catch { motivo = "erro_resolucao"; }
-      ML_WPP_ACK.push({ link: String(x.link || ""), id: "", motivo });
+    for (const oferta of WPP_ML_OFERTAS.slice(0, 3)) {
+      try { resolvidas.push(await resolverOfertaMl(oferta, false)); } catch { continue; }
       await pausa(400);
     }
     return await processarResolvidasMl(resolvidas, 20);
@@ -890,6 +1106,52 @@ function avaliarShopeeBrutos(brutos) {
   ML_FUNIL.shopee_ok = out.length;
   return out;
 }
+
+async function shopeeGraphqlColetor(query) {
+  const payload = JSON.stringify({ query });
+  const ts = Math.floor(Date.now() / 1000);
+  const assinatura = createHash("sha256")
+    .update(`${SHOPEE_APP_ID}${ts}${payload}${SHOPEE_APP_SECRET}`).digest("hex");
+  const r = await fetchT("https://open-api.affiliate.shopee.com.br/graphql", { method: "POST",
+    headers: { "Content-Type": "application/json",
+      Authorization: `SHA256 Credential=${SHOPEE_APP_ID}, Timestamp=${ts}, Signature=${assinatura}` },
+    body: payload }).catch(() => null);
+  const j = r ? await r.json().catch(() => null) : null;
+  return { r, j };
+}
+function idsShopeeColetor(url) {
+  const m = String(url || "").match(/\/product\/(\d+)\/(\d+)/)
+    || String(url || "").match(/\/opaanlp\/(\d+)\/(\d+)/)
+    || String(url || "").match(/-i\.(\d+)\.(\d+)/);
+  return m ? { shopId: m[1], itemId: m[2] } : null;
+}
+async function resolverIdsShopee(link) {
+  let atual = String(link || "");
+  for (let hop = 0; hop <= 6 && atual; hop++) {
+    const ids = idsShopeeColetor(atual);
+    if (ids) return ids;
+    const r = await fetchT(atual, { method: "GET", redirect: "manual",
+      headers: { "User-Agent": UA_NAVEGADOR, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
+    if (!r) break;
+    const loc = r.headers.get("location");
+    if (r.status >= 300 && r.status < 400 && loc) {
+      try { await r.body?.cancel(); } catch {}
+      atual = new URL(loc, atual).toString();
+      try {
+        const origem = new URL(atual).searchParams.get("origin_link");
+        if (origem) atual = origem;
+      } catch {}
+      continue;
+    }
+    if (r.ok) {
+      const html = await lerTextoLimitado(r, 500000);
+      const embutido = html.match(/https?:\/\/(?:s\.shopee\.com\.br|(?:www\.)?shopee\.com\.br)\/[^\s"'<>\\]+/i);
+      if (embutido) { atual = dec(embutido[0]).replace(/[),.;]+$/g, ""); continue; }
+    } else { try { await r.body?.cancel(); } catch {} }
+    break;
+  }
+  return idsShopeeColetor(atual);
+}
 async function coletarShopee() {
   try {
     const cursor = SHOPEE_CURSOR || { keyword_idx: 0, page: 1, devido: true };
@@ -903,17 +1165,49 @@ async function coletarShopee() {
     }
     let brutos = [];
     if (SHOPEE_APP_ID && SHOPEE_APP_SECRET) {
+      // v264: janela devida usa a unica GraphQL no melhor candidato
+      // Telegram/WhatsApp/fila quando resolve IDs; senao keyword normal.
+      const candidato = SHOPEE_CANDIDATO_TOP
+        || [...CANDIDATOS_SHOPEE].sort((a, b) => (b.score || 0) - (a.score || 0))[0] || null;
+      if (candidato?.link) {
+        const ids = await resolverIdsShopee(candidato.link).catch(() => null);
+        if (ids) {
+          ML_FUNIL.shopee_tentativa = true;
+          ML_FUNIL.shopee_candidato_tentativa = true;
+          ML_FUNIL.shopee_keyword = `candidato:${String(candidato.titulo || candidato.fonte || "fonte").slice(0, 50)}`;
+          const queryCand = `query { productOfferV2(itemId: ${Number(ids.itemId)}, shopId: ${Number(ids.shopId)}, page: 1, limit: 10) { nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar } } }`;
+          const { r, j } = await shopeeGraphqlColetor(queryCand);
+          const erroCand = JSON.stringify(j?.errors || "").slice(0, 300);
+          if (!r?.ok || j?.errors?.length) {
+            SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
+            ML_FUNIL.shopee_err = SHOPEE_ERR;
+            if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erroCand)) ML_FUNIL.shopee_limite = 1;
+            console.warn(`[shopee-candidato] erro=${SHOPEE_ERR} fonte=${candidato.fonte || "?"} titulo=${String(candidato.titulo || "").slice(0, 50)}; candidato fica p/ proxima janela`);
+            return [];
+          }
+          const nodesCand = Array.isArray(j?.data?.productOfferV2?.nodes) ? j.data.productOfferV2.nodes : [];
+          const nodeCand = nodesCand.find((n) => String(n.itemId) === String(ids.itemId)
+            && String(n.shopId) === String(ids.shopId));
+          // Avaliado na janela: sai da fila/candidatos mesmo se filtro reprovar.
+          if (SHOPEE_CANDIDATO_TOP?.link === candidato.link) CANDIDATOS_SHOPEE_ACK.push(candidato.link);
+          CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE.filter((x) => x.link !== candidato.link);
+          if (!nodeCand) {
+            ML_FUNIL.shopee_brutos = 0;
+            contarDescarte(SHP_DESCARTADOS, "candidato_sem_node");
+            console.log(`[shopee-candidato] sem_node fonte=${candidato.fonte || "?"} titulo=${String(candidato.titulo || "").slice(0, 50)}`);
+            return [];
+          }
+          const avaliados = avaliarShopeeBrutos([nodeCand])
+            .map((i) => ({ ...i, fonte: candidato.fonte || "telegram_shopee",
+              link_origem: candidato.link }));
+          ML_FUNIL.shopee_candidato_ok = avaliados.length;
+          console.log(`[shopee-candidato] fonte=${candidato.fonte || "?"} titulo=${String(nodeCand.productName || candidato.titulo || "").slice(0, 60)} oficial=${avaliados.length}`);
+          return avaliados;
+        }
+      }
       ML_FUNIL.shopee_tentativa = true;
       const query = `query { productOfferV2(keyword: "${keyword.replace(/["\\]/g, "")}", sortType: 2, limit: 50, page: ${pagina}) { nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar } } }`;
-      const payload = JSON.stringify({ query });
-      const ts = Math.floor(Date.now() / 1000);
-      const assinatura = createHash("sha256")
-        .update(`${SHOPEE_APP_ID}${ts}${payload}${SHOPEE_APP_SECRET}`).digest("hex");
-      const r = await fetchT("https://open-api.affiliate.shopee.com.br/graphql", { method: "POST",
-        headers: { "Content-Type": "application/json",
-          Authorization: `SHA256 Credential=${SHOPEE_APP_ID}, Timestamp=${ts}, Signature=${assinatura}` },
-        body: payload }).catch(() => null);
-      const j = r ? await r.json().catch(() => null) : null;
+      const { r, j } = await shopeeGraphqlColetor(query);
       const erro = JSON.stringify(j?.errors || "").slice(0, 300);
       if (!r?.ok || j?.errors?.length) {
         SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
@@ -1013,6 +1307,32 @@ async function main() {
       || !SHOPEE_KEYWORDS.includes("bolsa transversal antirroubo")
       || !SHOPEE_KEYWORDS.includes("escova elétrica limpeza"))
       throw new Error("dry-run v263 html_ml falhou");
+    const tgShopee = ofertasShopeeTelegram(
+      '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Escorredor de Louca Organizador 13 Pratos<br>Por R$ 45,90<br><a href="https://s.shopee.com.br/abc123">Comprar</a></div></div>'
+      + '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Camiseta Basica Algodao<br>Por R$ 39,90<br><a href="https://s.shopee.com.br/roupa1">Comprar</a></div></div>',
+      "achadinhosmamamiseller", 25);
+    const processo6 = selecionarProcesso6([
+      { link: "https://s.shopee.com.br/a", loja: "shopee", processo6: true },
+      { link: "https://s.shopee.com.br/b", loja: "shopee", processo6: true },
+      { link: "https://s.shopee.com.br/c", loja: "shopee", processo6: true },
+      { link: "https://s.shopee.com.br/d", loja: "shopee" },
+      { link: "https://meli.la/a", loja: "mercadolivre", processo6: true },
+      { link: "https://meli.la/b", loja: "mercadolivre", processo6: true },
+      { link: "https://meli.la/c", loja: "mercadolivre", processo6: true },
+      { link: "https://meli.la/d", loja: "mercadolivre" }]);
+    const termosTeste = termosTendenciaDeTitulos(
+      ["Pochete de perna com bolsos", "Organizador giratorio de cozinha", "Camiseta basica"],
+      "youtube_rss_teste");
+    console.log("[dry-run] fontes_v264", { tg_shopee: tgShopee.length,
+      titulo: tgShopee[0]?.titulo, preco: tgShopee[0]?.preco_anunciado,
+      processo6: [processo6.shopee.length, processo6.mercadolivre.length],
+      termos: termosTeste.map((x) => x.termo) });
+    if (tgShopee.length !== 2 || tgShopee[0]?.preco_anunciado !== 45.9
+      || !tituloBloqueadoFonte(tgShopee[1]?.titulo)
+      || processo6.shopee.length !== 3 || processo6.mercadolivre.length !== 3
+      || !termosTeste.some((x) => x.termo === "pochete de perna")
+      || !termosTeste.some((x) => x.termo === "organizador giratorio"))
+      throw new Error("dry-run v264 fontes falhou");
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
       || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
       || parsePrecoMl("1.234,56") !== 1234.56 || parsePrecoMl("89,90") !== 89.9
@@ -1031,11 +1351,18 @@ async function main() {
       ...(Array.isArray(j?.quarentena_ml_ids) ? j.quarentena_ml_ids.map((x) => String(x).replace(/^ml_/, "")) : [])]
       .map((x) => String(x).toUpperCase()));
     if (j?.shopee_cursor) SHOPEE_CURSOR = j.shopee_cursor;
-    console.log(`[memoria] seen_ml=${ML_SEEN.size} shopee_cursor=${SHOPEE_CURSOR.keyword_idx}:${SHOPEE_CURSOR.page} devido=${!!SHOPEE_CURSOR.devido}`);
+    SHOPEE_CANDIDATO_TOP = j?.shopee_candidato_top || null;
+    console.log(`[memoria] seen_ml=${ML_SEEN.size} shopee_cursor=${SHOPEE_CURSOR.keyword_idx}:${SHOPEE_CURSOR.page} devido=${!!SHOPEE_CURSOR.devido} candidato_top=${SHOPEE_CANDIDATO_TOP ? String(SHOPEE_CANDIDATO_TOP.titulo || SHOPEE_CANDIDATO_TOP.fonte || "sim").slice(0, 50) : "nenhum"} fila_candidatos=${Number(j?.shopee_candidatos_total) || 0}`);
     console.log(`[standby] prontos=${Number.isFinite(prontos) ? prontos : "?"}/${META}`);
     if (Number.isFinite(prontos) && prontos >= META) return;
   } catch (e) { console.warn(`[standby] ${e.message}`); }
-  // Sequencial: Shopee (1 GraphQL) e depois ML; erro Shopee segue ML.
+  // v264 fontes primeiro (sem GraphQL): tendencias RSS, Telegram Shopee
+  // e WhatsApp processo6; depois Shopee usa 1 GraphQL no melhor candidato
+  // se a janela estiver devida, senao keyword. ML segue depois.
+  await tokenMl().catch(() => false);
+  await coletarTendenciasRss().catch(() => []);
+  await coletarTelegramShopee().catch(() => []);
+  await coletarFilaWhatsAppProcesso6().catch(() => null);
   const shopee = await coletarShopee().catch(() => []);
   const ml = await coletarMlListagem().catch(() => []);
   const finais = [];
@@ -1057,11 +1384,18 @@ async function main() {
   ML_FUNIL.ml_auth_status = ML_AUTH_STATUS; ML_FUNIL.ml_item_err = ML_ITEM_ERR; ML_FUNIL.shopee_err = SHOPEE_ERR;
   ML_FUNIL.enviados_worker = finais.filter((i) => i.loja === "mercadolivre").length;
   ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
+  CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE
+    .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 12);
+  ML_FUNIL.candidatos_shopee_enviados = CANDIDATOS_SHOPEE.length;
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
+  console.log(`[fontes] tg_shopee_links=${ML_FUNIL.tg_shopee_links} tg_enfileirados=${ML_FUNIL.tg_shopee_enfileirados} wpp_fila=${ML_FUNIL.wpp_fila_total} processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${CANDIDATOS_SHOPEE.length} tendencias=${TENDENCIAS.length}`);
   // POST sempre (mesmo 0 itens) p/ gravar funil + ACK no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v231", coletado_em: new Date().toISOString(),
-      itens: finais, wpp_ack: ML_WPP_ACK.slice(0, 10), ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v264-fontes", coletado_em: new Date().toISOString(),
+      itens: finais, wpp_ack: ML_WPP_ACK.slice(0, 6),
+      candidatos_shopee: CANDIDATOS_SHOPEE.slice(0, 12),
+      candidatos_shopee_ack: CANDIDATOS_SHOPEE_ACK.slice(0, 6),
+      tendencias: TENDENCIAS.slice(0, 20), ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   let standbyTotal = "?", workerMs = 0;
@@ -1072,6 +1406,6 @@ async function main() {
   } catch {}
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   imprimirDiag();
-  console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
+  console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | FONTES tg_shopee=${ML_FUNIL.tg_shopee_links}/${ML_FUNIL.tg_shopee_enfileirados} wpp_processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${ML_FUNIL.candidatos_shopee_enviados} tendencias=${ML_FUNIL.tendencias_termos} yt_rss=${ML_FUNIL.yt_rss_ok} pin_rss=${ML_FUNIL.pin_rss_ok} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
