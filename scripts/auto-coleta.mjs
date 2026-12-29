@@ -6,16 +6,19 @@
 // sem Bing/DDG/scraping ML. OAuth client_credentials dos Secrets; se
 // ausente/falhar, log ml_oauth_erro e fallback token curto do Worker
 // (credencial ja no servidor, sem pedir caca a chave). Exit 0 sempre.
-// Shopee: 1 GraphQL productOfferV2 listType2/sortType2/limit50/page rotativa via
-// Worker autenticado (credencial nunca vai ao GitHub); erro/disjuntor
-// desativa Shopee na rodada e ML preenche. Pré-filtro antes do POST.
+// Shopee: max 1 GraphQL productOfferV2 listType2/sortType2/limit50/page
+// rotativa 1-10 assinada SHA256 se Secrets existirem; sem Secrets, rota
+// autenticada do Worker com credencial existente. Rate limit nao repete
+// nem chama fallback na mesma rodada: shopee_limite=1 e segue ML.
 // try/catch por item, defaults seguros, exit 0 sempre (nunca quebra selo).
+import { createHash } from "node:crypto";
 const TIMEOUT_MS = 8000, META = 50, MAX = 15;
 const DRY = process.argv.includes("--dry-run");
 const WORKER_URL = String(process.env.WORKER_URL || "https://papagaio-store-api.icarobahia12.workers.dev").replace(/\/+$/, "");
 let INGEST_TOKEN = String(process.env.INGEST_TOKEN || "");
 const ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
 const ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
+const SHOPEE_APP_ID = String(process.env.SHOPEE_APP_ID || ""), SHOPEE_APP_SECRET = String(process.env.SHOPEE_APP_SECRET || "");
 let ML_ACCESS_TOKEN = String(process.env.ML_ACCESS_TOKEN || "");
 let ML_TOKEN_CACHE = null, ML_TOKEN_PROMISE = null, ML_OAUTH_ERRO = null, ML_OAUTH_FONTE = null;
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
@@ -140,7 +143,7 @@ function dedupe(itens) {
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/gatry", "https://t.me/s/pelando", "https://t.me/s/promobit"];
 const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
-  ml_oauth_erro: null, ml_oauth_fonte: null, status_item: null,
+  ml_oauth_erro: null, ml_oauth_fonte: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
@@ -426,19 +429,73 @@ async function coletarMlListagem() {
   console.log(`[ml] urls_tg=${urls.length} ids_mlb=${ids.length} aprovados=${out.length}`);
   return out;
 }
-// ---- Shopee: 1 GraphQL via Worker (sem HTML, sem credencial no GitHub) ----
+// ---- Shopee: max 1 GraphQL assinada ou fallback Worker sem Secrets ----
+function itemShopeeNode(n) {
+  const preco = n?.priceMin != null ? Number(n.priceMin) : null;
+  const fracao = n?.commissionRate ?? n?.sellerCommissionRate ?? n?.shopeeCommissionRate;
+  let comissaoPct = fracao != null ? Number(fracao) : null;
+  if (comissaoPct != null && comissaoPct <= 1) comissaoPct *= 100;
+  if (comissaoPct != null && !(comissaoPct > 1 && comissaoPct <= 80)) comissaoPct = null;
+  return { loja: "shopee", fonte: "shopee_open_api", nome: n?.productName || null,
+    titulo: n?.productName || null, foto: n?.imageUrl || null, preco,
+    nota: n?.ratingStar != null ? Number(n.ratingStar) : null,
+    vendidos: n?.sales != null ? Number(n.sales) : null,
+    commissionRate: n?.commissionRate != null ? Number(n.commissionRate) : null,
+    comissao_pct: comissaoPct,
+    ganho_estimado: preco != null && comissaoPct != null ? Math.round(preco * comissaoPct) / 100 : null,
+    link: n?.offerLink || null, produto_url: n?.productLink || null,
+    shop_id: n?.shopId != null ? String(n.shopId) : null,
+    item_id: n?.itemId != null ? String(n.itemId) : null,
+    caracteristicas_reais: n?.productName ? [String(n.productName)] : null };
+}
 async function coletarShopee() {
   try {
-    const r = await fetchT(`${WORKER_URL}/api/shopee-ofertas-coletor`, { headers: cab() });
-    const j = await r.json().catch(() => null);
-    if (!r.ok || !j?.ok) { console.warn(`[shopee] desativada nesta rodada: ${j?.motivo || r.status}`); return []; }
-    const out = [];
-    for (const raw of Array.isArray(j.itens) ? j.itens : []) {
-      try { const i = { ...raw, fonte: "shopee_open_api" }; if (preFiltro(i).ok) out.push(i); } catch { continue; }
+    let brutos = [];
+    if (SHOPEE_APP_ID && SHOPEE_APP_SECRET) {
+      const pagina = (new Date().getUTCHours() % 10) + 1;
+      const query = `query { productOfferV2(listType: 2, sortType: 2, limit: 50, page: ${pagina}) { nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar } } }`;
+      const payload = JSON.stringify({ query });
+      const ts = Math.floor(Date.now() / 1000);
+      const assinatura = createHash("sha256")
+        .update(`${SHOPEE_APP_ID}${ts}${payload}${SHOPEE_APP_SECRET}`).digest("hex");
+      const r = await fetchT("https://open-api.affiliate.shopee.com.br/graphql", { method: "POST",
+        headers: { "Content-Type": "application/json",
+          Authorization: `SHA256 Credential=${SHOPEE_APP_ID}, Timestamp=${ts}, Signature=${assinatura}` },
+        body: payload }).catch(() => null);
+      const j = r ? await r.json().catch(() => null) : null;
+      const erro = JSON.stringify(j?.errors || "").slice(0, 300);
+      if (!r?.ok || j?.errors?.length) {
+        if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erro)) {
+          ML_FUNIL.shopee_limite = 1;
+          console.warn(`[shopee] shopee_limite=1 pagina=${pagina}; segue ML sem repetir`);
+        } else console.warn(`[shopee] desativada nesta rodada: HTTP ${r?.status || "rede"} ${erro.slice(0, 120)}`);
+        return [];
+      }
+      brutos = Array.isArray(j?.data?.productOfferV2?.nodes) ? j.data.productOfferV2.nodes : [];
+      console.log(`[shopee] open-api direta pagina=${pagina} brutos=${brutos.length}`);
+    } else {
+      // Sem Secrets no GitHub: credencial existente fica no Worker; a rota
+      // autenticada faz a unica GraphQL da rodada (disjuntor no servidor).
+      const r = await fetchT(`${WORKER_URL}/api/shopee-ofertas-coletor`, { headers: cab() });
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j?.ok) {
+        if (/disjuntor|quota|10000|limite/i.test(String(j?.motivo || ""))) ML_FUNIL.shopee_limite = 1;
+        console.warn(`[shopee] desativada nesta rodada: ${j?.motivo || r.status}; segue ML`);
+        return [];
+      }
+      brutos = Array.isArray(j.itens) ? j.itens : [];
     }
+    const out = [];
+    for (const raw of brutos) {
+      try {
+        const i = raw?.productName ? itemShopeeNode(raw) : { ...raw, fonte: "shopee_open_api" };
+        if (preFiltro(i).ok) out.push(i);
+      } catch { continue; }
+    }
+    ML_FUNIL.shopee_ok = out.length;
     console.log(`[shopee] open-api aprovados=${out.length}`);
     return out;
-  } catch (e) { console.warn(`[shopee] ${e.message}`); return []; }
+  } catch (e) { console.warn(`[shopee] ${e.message}; segue ML`); return []; }
 }
 async function main() {
   if (DRY) {
@@ -475,6 +532,6 @@ async function main() {
   try { const ji = JSON.parse(corpoIngest);
     ML_FUNIL.aprovados_worker = Number(ji?.ml_funil?.aprovados_worker ?? ji?.aceitos_ml ?? 0) || 0;
   } catch {}
-  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | ids_mlb=${ML_FUNIL.ids_mlb} | ml_ok=${ML_FUNIL.ml_ok} | ml_403=${ML_FUNIL.ml_403} | enviados=${ML_FUNIL.enviados}`);
+  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | ids_mlb=${ML_FUNIL.ids_mlb} | ml_ok=${ML_FUNIL.ml_ok} | ml_403=${ML_FUNIL.ml_403} | shopee_ok=${ML_FUNIL.shopee_ok} | enviados=${ML_FUNIL.enviados}`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
