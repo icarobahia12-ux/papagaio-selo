@@ -158,6 +158,9 @@ async function getMlAccessToken() {
 }
 async function tokenMl() { return !!(await getMlAccessToken()); }
 
+// v232 calibracao ML: faixa 29,90-249,90; ganho proporcional.
+const ML_PRECO_MIN=29.9, ML_PRECO_MAX=249.9;
+const ganhoMinMl=(preco)=>Number(preco)<79.9?3.5:8;
 // Pré-filtro duro (espelho de preFiltroColetor no Worker).
 function preFiltro(item) {
   try {
@@ -168,14 +171,15 @@ function preFiltro(item) {
     const prova = i.loja === "shopee" ? (i.vendidos != null && i.nota != null)
       : ((i.reviews_total != null && i.nota != null) || i.quarentena_ml === true);
     if (!prova) motivos.push("sem_prova_social");
-    if (i.loja === "mercadolivre" && (i.preco < 79.9 || i.preco > 149.9
+    if (i.loja === "mercadolivre" && (i.preco < ML_PRECO_MIN || i.preco > ML_PRECO_MAX
       || (i.nota != null && i.nota < 4.7) || (i.reviews_total != null && i.reviews_total < 35)
       || (!i.quarentena_ml && (i.nota == null || i.reviews_total == null)))) motivos.push("fora_filtro_ml");
     if (i.loja === "shopee" && (i.preco < 29.9 || i.preco > 119.9 || i.nota < 4.8 || i.vendidos < 150 || i.vendidos > 1500)) motivos.push("fora_filtro_shopee");
-    // Ganho >= R$8: Shopee da comissão real; ML alíquota conservadora 12%.
+    // Ganho: Shopee >=R$8; ML proporcional 3,50/8, aliquota 12%.
     const ganho = i.ganho_estimado != null ? Number(i.ganho_estimado)
       : (i.loja === "mercadolivre" && Number(i.preco) > 0 ? Number(i.preco) * 0.12 : null);
-    if (ganho == null || ganho < 8) motivos.push("ganho_abaixo_8");
+    const ganhoMin = i.loja === "mercadolivre" ? ganhoMinMl(i.preco) : 8;
+    if (ganho == null || ganho < ganhoMin) motivos.push("ganho_abaixo_minimo");
     return { ok: !motivos.length, motivos };
   } catch { return { ok: false, motivos: ["erro_item"] }; }
 }
@@ -608,8 +612,8 @@ function classificarMl(item) {
   const semProva = item.nota == null || item.reviews_total == null;
   const provaAbaixo = (item.nota != null && item.nota < 4.7)
     || (item.reviews_total != null && item.reviews_total < 35);
-  if (semProva && !provaAbaixo && item.preco >= 79.9 && item.preco <= 149.9
-    && /^https?:\/\//i.test(String(item.foto || "")) && Number(item.ganho_estimado) >= 8) {
+  if (semProva && !provaAbaixo && item.preco >= ML_PRECO_MIN && item.preco <= ML_PRECO_MAX
+    && /^https?:\/\//i.test(String(item.foto || "")) && Number(item.ganho_estimado) >= ganhoMinMl(item.preco)) {
     return { ...item, quarentena_ml: true };
   }
   return null;
@@ -651,14 +655,14 @@ async function processarResolvidasMl(resolvidas, tetoLocal) {
       const idDiag = item.catalog_product_id || item.item_id_ml || chave;
       if (!(Number(item.preco) > 0)) {
         ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "sem_preco"); diagMl("sem_preco");
-      } else if (!(item.preco >= 79.9 && item.preco <= 149.9)) {
+      } else if (!(item.preco >= ML_PRECO_MIN && item.preco <= ML_PRECO_MAX)) {
         ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "preco");
         diagMl("faixa_preco", { id: idDiag, preco: item.preco, titulo: item.titulo || item.nome });
         console.log(`[ML_PRECO_FORA] ${idDiag} | preco_lido=${item.preco} | titulo=${String(item.titulo || item.nome || "").slice(0, 35)}`);
       } else if (item.nota == null || item.reviews_total == null || item.nota < 4.7 || item.reviews_total < 35) {
         ML_FUNIL.descartados_nota_reviews++; contarDescarte(ML_DESCARTADOS, "nota_reviews");
         diagMl("review", { id: idDiag, nota: item.nota, reviews_total: item.reviews_total, titulo: item.titulo || item.nome });
-      } else if (!(Number(item.ganho_estimado) >= 8)) {
+      } else if (!(Number(item.ganho_estimado) >= ganhoMinMl(item.preco))) {
         ML_FUNIL.descartados_ganho++; contarDescarte(ML_DESCARTADOS, "ganho"); diagMl("comissao");
       } else { ML_FUNIL.descartados_outros++; contarDescarte(ML_DESCARTADOS, "outros"); diagMl("outros"); }
     } catch { contarDescarte(ML_DESCARTADOS, "erro_item"); diagMl("outros"); continue; }
@@ -739,7 +743,7 @@ async function coletarMlListagem() {
   if (!ofertas.length && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_urls_ml";
   const candidatas = [];
   for (const o of ofertas) {
-    if (o.preco_tg != null && (o.preco_tg < 79.9 || o.preco_tg > 149.9)) {
+    if (o.preco_tg != null && (o.preco_tg < ML_PRECO_MIN || o.preco_tg > ML_PRECO_MAX)) {
       ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "preco_postagem");
       diagMl("faixa_preco", { id: "postagem", preco: o.preco_tg, titulo: o.titulo_tg });
       continue;
@@ -920,6 +924,12 @@ async function main() {
     imprimirDiag();
     if (DIAG_SHP.preco !== 1 || DIAG_SHP.nota !== 1 || DIAG_SHP.comissao !== 1
       || DIAG_ML.faixa_preco !== 1 || DIAG_ML.review !== 1) throw new Error("dry-run v231 diag falhou");
+    const calibracao = [29.9, 50, 79.89, 79.9, 249.9].map((preco) => preFiltro({ ...mock, preco }).ok);
+    const calibracaoFora = [29.89, 249.91].map((preco) => preFiltro({ ...mock, preco }).ok);
+    const ganhoBaixoOk = preFiltro({ ...mock, preco: 50, ganho_estimado: 3.5 }).ok;
+    const ganhoAltoFora = preFiltro({ ...mock, preco: 100, ganho_estimado: 7.99 }).ok;
+    console.log("[dry-run] calibracao_ml", calibracao, calibracaoFora, ganhoBaixoOk, ganhoAltoFora);
+    if (calibracao.some((x) => !x) || calibracaoFora.some(Boolean) || !ganhoBaixoOk || ganhoAltoFora) throw new Error("dry-run v232 calibracao falhou");
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
       || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
       || parsePrecoMl("1.234,56") !== 1234.56 || parsePrecoMl("89,90") !== 89.9
