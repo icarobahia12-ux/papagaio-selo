@@ -1167,10 +1167,22 @@ async function coletarShopee() {
     if (SHOPEE_APP_ID && SHOPEE_APP_SECRET) {
       // v264: janela devida usa a unica GraphQL no melhor candidato
       // Telegram/WhatsApp/fila quando resolve IDs; senao keyword normal.
-      const candidato = SHOPEE_CANDIDATO_TOP
-        || [...CANDIDATOS_SHOPEE].sort((a, b) => (b.score || 0) - (a.score || 0))[0] || null;
+      // Joao 29/12: Shopee nomeado primeiro. Melhor entre fila e
+      // candidatos novos pelo padrao demonstrável; tenta resolver
+      // IDs dos 3 melhores antes de gastar a unica GraphQL.
+      const candidatosOrdenados = [...new Map(
+        [SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE].filter((x) => x?.link)
+          .map((x) => [x.link, x])).values()]
+        .map((x) => ({ ...x, score_escolha: scoreFonte(x.titulo || "", x.preco_anunciado ?? null)
+          + (x.fonte === "whatsapp" ? 5 : 0) }))
+        .sort((a, b) => b.score_escolha - a.score_escolha).slice(0, 3);
+      let candidato = null, ids = null;
+      for (const cand of candidatosOrdenados) {
+        ids = await resolverIdsShopee(cand.link).catch(() => null);
+        if (ids) { candidato = cand; break; }
+        console.log(`[shopee-candidato] sem_ids fonte=${cand.fonte || "?"} titulo=${String(cand.titulo || "").slice(0, 50)}; tenta proximo`);
+      }
       if (candidato?.link) {
-        const ids = await resolverIdsShopee(candidato.link).catch(() => null);
         if (ids) {
           ML_FUNIL.shopee_tentativa = true;
           ML_FUNIL.shopee_candidato_tentativa = true;
