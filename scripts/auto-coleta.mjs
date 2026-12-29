@@ -201,8 +201,8 @@ function dedupe(itens) {
 const ML_CANAIS_TG = ["https://t.me/s/promonoalvo_achadinhos", "https://t.me/s/GrupoPromoZilla", "https://t.me/s/promobit"];
 // v264 canais publicos verificados 29/12/2026 (sem login). Link de
 // terceiro so extrai anuncio/titulo/preco; final e reconvertido nosso.
-const SHOPEE_TG_CANAIS = ["achadinhosmamamiseller", "acheipracasa_ofertas",
-  "achadinhosdapia", "casapraticaofertas_br"];
+const SHOPEE_TG_CANAIS = ["achadinhospatotinhas", "achadinhosmamamiseller",
+  "achadinhos_divulga", "acheipracasa_ofertas"]; // verificados 29/12: patotinhas 17/17 Shopee, mamamiseller 20/20, divulga volume, acheipracasa condicional href
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
 let CANDIDATOS_SHOPEE = [], CANDIDATOS_SHOPEE_ACK = [], TENDENCIAS = [];
 let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [];
