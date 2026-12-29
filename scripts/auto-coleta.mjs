@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v263-ml-html: prova ML pelo runner (HTML canonico
+// /p/{catalogId} so p/ campo nulo, teto 10/rodada, diag html_*) + rotacao
+// Shopee demonstrável padrao pochete intercalada (cursor termo+pagina).
+// Base v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
 // ML: posts dos canais públicos Telegram promonoalvo_achadinhos/GrupoPromoZilla/promobit com texto,
 // preço anunciado e link; redirect até catálogo/item, validação só pela
 // API oficial de catálogo + HTML canônico leve (JSON-LD/meta). Nunca chama
@@ -198,7 +201,13 @@ function dedupe(itens) {
 const ML_CANAIS_TG = ["https://t.me/s/promonoalvo_achadinhos", "https://t.me/s/GrupoPromoZilla", "https://t.me/s/promobit"];
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
 let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "organizador", devido: true };
-const SHOPEE_KEYWORDS = ["organizador", "garrafa térmica", "balança digital", "umidificador", "mini processador"];
+// v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
+// idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
+// Espelho obrigatorio em __SHOPEE_KEYWORDS_V230 no Worker.
+const SHOPEE_KEYWORDS = ["organizador", "pochete de perna", "garrafa térmica",
+  "bolsa transversal antirroubo", "balança digital", "mochila antirroubo",
+  "umidificador", "organizador viagem", "mini processador",
+  "suporte organizador", "escova elétrica limpeza", "colete peitoral"];
 const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {};
 const contarDescarte = (mapa, motivo) => { mapa[motivo] = (mapa[motivo] || 0) + 1; };
 // Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
@@ -227,12 +236,12 @@ function imprimirDiag() {
   console.log(`DIAG_ML: dup=${DIAG_ML.dup} sem_id=${DIAG_ML.sem_id} http=${DIAG_ML.http} sem_preco=${DIAG_ML.sem_preco} faixa_preco=${DIAG_ML.faixa_preco} review=${DIAG_ML.review} comissao=${DIAG_ML.comissao} outros=${DIAG_ML.outros}`);
   console.log(`DIAG_SHP: dup=${DIAG_SHP.dup} preco=${DIAG_SHP.preco} comissao=${DIAG_SHP.comissao} vendas=${DIAG_SHP.vendas} nota=${DIAG_SHP.nota} outros=${DIAG_SHP.outros}`);
 }
-const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, cat_api_200: 0, html_200: 0, ml_ok: 0, ml_403: 0,
+const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, cat_api_200: 0, html_200: 0, html_tentados: 0, html_ok: 0, html_com_prova: 0, html_bloqueado: 0, html_teto: 0, ml_ok: 0, ml_403: 0,
   ml_oauth_erro: null, ml_oauth_fonte: null, ml_auth_status: null, ml_item_err: null, shopee_err: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
-  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS, diag_ml: DIAG_ML, diag_shp: DIAG_SHP };
+  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_keyword: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS, diag_ml: DIAG_ML, diag_shp: DIAG_SHP };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
 function itemMlDeDados(d) {
   const preco = d.preco != null ? Number(d.preco) : null;
@@ -313,30 +322,85 @@ function dadosJsonLdMl(html) {
   for (const m of String(html || "").matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try { visitar(JSON.parse(dec(m[1]).trim())); } catch { continue; }
   }
+  const h = String(html || "");
   if (out.preco == null) {
-    const meta = String(html || "").match(/<meta[^>]+(?:property|name)=["']product:price:amount["'][^>]+content=["']([^"']+)["']/i)
-      || String(html || "").match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']product:price:amount["']/i);
+    const meta = h.match(/<meta[^>]+(?:property|name)=["'](?:product:price:amount|og:price:amount)["'][^>]+content=["']([^"']+)["']/i)
+      || h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:product:price:amount|og:price:amount)["']/i);
     if (meta) out.preco = parsePrecoMl(meta[1]);
   }
+  // Meta literal de prova (itemprop), so se JSON-LD nao trouxe.
+  const metaNum = (nome) => {
+    const m = h.match(new RegExp(`<meta[^>]+itemprop=["']${nome}["'][^>]+content=["']([^"']+)["']`, "i"))
+      || h.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+itemprop=["']${nome}["']`, "i"));
+    return m ? primeiroNumeroMl(m[1]) : null;
+  };
+  if (out.nota == null) out.nota = metaNum("ratingValue");
+  if (out.reviews_total == null) out.reviews_total = metaNum("reviewCount") ?? metaNum("ratingCount");
   return out;
 }
-// HTML canonico leve: so preco/nota/reviews literais do JSON-LD/meta.
-// Se bloquear ou vier outro catalogo, nao inventa nem reprova sozinho:
-// o preco da postagem verificada entra como fallback e a prova social
-// continua obrigatoria nos filtros (sem nota/reviews nao envia).
+// v263 prova ML pelo runner: HTML canonico /p/{catalogId} buscado do IP do
+// GitHub (diferente do Worker, que cai em gz/account-verification).
+// So p/ preencher campo nulo do catalogo; teto 10 fetches/rodada,
+// sequencial (fluxo ja e 1 a 1), timeout 8s. Nunca /items,
+// /products/{id}/items, /reviews/item. Bloqueio nao inventa prova:
+// diag html_tentados/html_ok/html_com_prova/html_bloqueado (+html_teto).
+const HTML_ML_TETO = 10;
+let HTML_ML_TENTADOS = 0;
+// Classificacao pura (dry-run testa): bloqueado = account-verification,
+// outro catalogo, 403/429; ok = 200 sem bloqueio; com_prova = nota E
+// reviews literais (aggregateRating/meta) na pagina.
+function classificarHtmlMl(status, urlFinal, html, catalogId) {
+  const dados = dadosJsonLdMl(html || "");
+  const final = String(urlFinal || "");
+  const outro = final.match(/\/p\/(MLB\d{8,12})/i);
+  const bloqueado = /account-verification|\/gz\//i.test(final)
+    || status === 403 || status === 429
+    || !!(outro && outro[1].toUpperCase() !== String(catalogId || "").toUpperCase());
+  const ok = status === 200 && !bloqueado;
+  const comProva = ok && dados.nota != null && dados.reviews_total != null;
+  return { bloqueado, ok, com_prova: comProva, dados: ok ? dados : { preco: null, nota: null, reviews_total: null } };
+}
 async function htmlCanonicoMl(catalogId) {
+  const vazio = { preco: null, nota: null, reviews_total: null };
+  if (HTML_ML_TENTADOS >= HTML_ML_TETO) {
+    ML_FUNIL.html_teto++;
+    console.log(`[ml-html] ${catalogId} teto=${HTML_ML_TETO} sem fetch`);
+    return { status: "teto", ...vazio };
+  }
+  HTML_ML_TENTADOS++; ML_FUNIL.html_tentados = HTML_ML_TENTADOS;
   const url = `https://www.mercadolivre.com.br/p/${catalogId}`;
   try {
-    const r = await fetchT(url, { method: "GET", redirect: "follow", timeoutMs: 6000,
+    const r = await fetchT(url, { method: "GET", redirect: "follow", timeoutMs: 8000,
       headers: { "User-Agent": UA_DESKTOP, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
-    if (!r?.ok) { try { await r?.body?.cancel(); } catch {} return { status: r?.status || "rede", preco: null, nota: null, reviews_total: null }; }
-    const final = String(r.url || url);
-    const outro = final.match(/\/p\/(MLB\d{8,12})/i);
-    const html = await lerTextoLimitado(r);
-    if (outro && outro[1].toUpperCase() !== catalogId) return { status: r.status, preco: null, nota: null, reviews_total: null, outro_catalogo: true };
-    ML_FUNIL.html_200++;
-    return { status: r.status, ...dadosJsonLdMl(html) };
-  } catch { return { status: "rede", preco: null, nota: null, reviews_total: null }; }
+    if (!r) { ML_FUNIL.html_bloqueado++;
+      console.log(`[ml-html] ${catalogId} status=rede bloqueado=1 tentados=${ML_FUNIL.html_tentados}`);
+      return { status: "rede", ...vazio }; }
+    const html = r.ok ? await lerTextoLimitado(r) : "";
+    if (!r.ok) { try { await r.body?.cancel(); } catch {} }
+    const c = classificarHtmlMl(r.status, String(r.url || url), html, catalogId);
+    if (c.ok) { ML_FUNIL.html_ok++; ML_FUNIL.html_200 = ML_FUNIL.html_ok; }
+    if (c.com_prova) ML_FUNIL.html_com_prova++;
+    if (c.bloqueado || !c.ok) ML_FUNIL.html_bloqueado++;
+    console.log(`[ml-html] ${catalogId} status=${r.status} ok=${c.ok ? 1 : 0} com_prova=${c.com_prova ? 1 : 0} bloqueado=${c.bloqueado || !c.ok ? 1 : 0} tentados=${ML_FUNIL.html_tentados}/${HTML_ML_TETO}`);
+    return { status: r.status, bloqueado: c.bloqueado, ...c.dados };
+  } catch { ML_FUNIL.html_bloqueado++; return { status: "rede", ...vazio }; }
+}
+// Preenche SO campo nulo: catalogo manda, HTML completa, postagem por ultimo.
+function mesclarProvaMl(catalogo, html, precoTg) {
+  const preco = catalogo.preco ?? html.preco ?? precoTg ?? null;
+  const nota = catalogo.nota ?? html.nota ?? null;
+  const reviews = catalogo.reviews_total ?? html.reviews_total ?? null;
+  const htmlUsado = (catalogo.preco == null && html.preco != null)
+    || (catalogo.nota == null && html.nota != null)
+    || (catalogo.reviews_total == null && html.reviews_total != null);
+  const precoFonte = catalogo.preco != null ? "catalogo_api"
+    : (html.preco != null ? "html_canonico" : (precoTg != null ? "oferta_verificada" : null));
+  const provaFonte = (catalogo.nota != null && catalogo.reviews_total != null) ? "catalogo_api"
+    : (htmlUsado && (nota != null || reviews != null) ? "catalogo_api+html_canonico"
+      : ((catalogo.nota != null || catalogo.reviews_total != null) ? "catalogo_api" : null));
+  return { preco, nota, reviews_total: reviews, preco_fonte: precoFonte, prova_fonte: provaFonte,
+    origem_validacao: precoFonte === "oferta_verificada" ? "catalogo_api+oferta_verificada"
+      : (htmlUsado ? "catalogo_api+html_canonico" : "catalogo_api") };
 }
 function caracteristicasCatalogoMl(j, titulo) {
   const attrs = Array.isArray(j?.attributes)
@@ -377,19 +441,19 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
       j.rating?.rating_average, vencedor.rating_average);
     const reviewsCatalogo = primeiroNumeroMl(j.total_reviews, j.reviews_total, j.reviews?.total,
       j.reviews?.paging?.total, j.rating?.count, j.rating?.total, j.review_count);
-    const html = await htmlCanonicoMl(id);
-    const jsonLdPrice = parsePrecoMl(html.preco);
-    const precoTg = parsePrecoMl(oferta?.preco_tg);
-    const preco = precoBuyBox ?? precoData ?? jsonLdPrice ?? precoTg;
-    const precoFonte = (precoBuyBox != null || precoData != null) ? "catalogo_api"
-      : (jsonLdPrice != null ? "html_canonico" : (precoTg != null ? "oferta_verificada" : null));
-    const nota = html.nota ?? notaCatalogo;
-    const reviews = html.reviews_total ?? reviewsCatalogo;
-    const provaFonte = (html.nota != null || html.reviews_total != null) ? "html_canonico"
-      : ((notaCatalogo != null || reviewsCatalogo != null) ? "catalogo_api" : null);
-    const origemValidacao = precoFonte === "oferta_verificada"
-      ? "catalogo_api+oferta_verificada"
-      : (precoFonte === "html_canonico" || provaFonte === "html_canonico" ? "catalogo_api+html_canonico" : "catalogo_api");
+    // v263: HTML do runner so se faltar preco/nota/reviews no catalogo,
+    // preenchendo so o nulo (catalogo nao e sobrescrito pela pagina).
+    const precoCatalogo = precoBuyBox ?? precoData;
+    const precisaHtml = precoCatalogo == null || notaCatalogo == null || reviewsCatalogo == null;
+    const htmlBruto = precisaHtml ? await htmlCanonicoMl(id)
+      : { status: "sem_necessidade", preco: null, nota: null, reviews_total: null };
+    const html = { preco: parsePrecoMl(htmlBruto.preco), nota: htmlBruto.nota, reviews_total: htmlBruto.reviews_total };
+    const mescla = mesclarProvaMl(
+      { preco: precoCatalogo, nota: notaCatalogo, reviews_total: reviewsCatalogo },
+      html, parsePrecoMl(oferta?.preco_tg));
+    const preco = mescla.preco, nota = mescla.nota, reviews = mescla.reviews_total;
+    const precoFonte = mescla.preco_fonte, provaFonte = mescla.prova_fonte;
+    const origemValidacao = mescla.origem_validacao;
     const produtoUrl = `https://www.mercadolivre.com.br/p/${id}`;
     const item = itemMlDeDados({ fonte: "ml_telegram_catalogo_api", titulo, foto, preco,
       permalink: produtoUrl, item_id_ml: idDe(vencedor.item_id || vencedor.id) || oferta?.item_id || id,
@@ -769,7 +833,7 @@ async function coletarMlListagem() {
   const out = dedupe([...tg, ...wpp]);
   ML_FUNIL.ml_standby = out.filter((x) => !x.revisao_curadoria_ml).length;
   ML_FUNIL.ml_quarentena = out.filter((x) => x.revisao_curadoria_ml).length; ML_FUNIL.ml_revisao_curadoria = ML_FUNIL.ml_quarentena;
-  console.log(`[ml] urls_tg=${ofertas.length} ids_mlb=${idsUnicos.size} cat_api_200=${ML_FUNIL.cat_api_200} html_200=${ML_FUNIL.html_200} standby=${ML_FUNIL.ml_standby} quarentena=${ML_FUNIL.ml_quarentena}`);
+  console.log(`[ml] urls_tg=${ofertas.length} ids_mlb=${idsUnicos.size} cat_api_200=${ML_FUNIL.cat_api_200} html_tentados=${ML_FUNIL.html_tentados} html_ok=${ML_FUNIL.html_ok} html_com_prova=${ML_FUNIL.html_com_prova} html_bloqueado=${ML_FUNIL.html_bloqueado} html_teto=${ML_FUNIL.html_teto} standby=${ML_FUNIL.ml_standby} quarentena=${ML_FUNIL.ml_quarentena}`);
   return out;
 }
 // ---- Shopee: max 1 GraphQL assinada ou fallback Worker sem Secrets ----
@@ -829,11 +893,12 @@ function avaliarShopeeBrutos(brutos) {
 async function coletarShopee() {
   try {
     const cursor = SHOPEE_CURSOR || { keyword_idx: 0, page: 1, devido: true };
-    const keyword = SHOPEE_KEYWORDS[Math.max(0, Math.min(4, Number(cursor.keyword_idx) || 0))];
-    const pagina = Math.max(1, Math.min(20, Number(cursor.page) || 1));
+    const keyword = SHOPEE_KEYWORDS[Math.max(0, Math.min(SHOPEE_KEYWORDS.length - 1, Number(cursor.keyword_idx) || 0))];
+    const pagina = Math.max(1, Math.min(3, Number(cursor.page) || 1));
     ML_FUNIL.shopee_cursor = `${Number(cursor.keyword_idx) || 0}:${pagina}`;
+    ML_FUNIL.shopee_keyword = keyword;
     if (!cursor.devido) {
-      console.log(`[shopee] cadencia_3h cursor=${ML_FUNIL.shopee_cursor} sem chamada`);
+      console.log(`[shopee] cadencia_3h cursor=${ML_FUNIL.shopee_cursor} keyword=${keyword} sem chamada`);
       return [];
     }
     let brutos = [];
@@ -932,6 +997,22 @@ async function main() {
     const ganhoAltoFora = preFiltro({ ...mock, preco: 100, ganho_estimado: 1.49 }).ok;
     console.log("[dry-run] calibracao_ml", calibracao, calibracaoFora, ganhoBaixoOk, ganhoAltoFora);
     if (calibracao.some((x) => !x) || calibracaoFora.some(Boolean) || !ganhoBaixoOk || ganhoAltoFora) throw new Error("dry-run v233 calibracao falhou");
+    // v263: classificacao HTML (bloqueio/prova) + mescla so-nulo + keywords.
+    const htmlProva = '<script type="application/ld+json">{"@type":"Product","offers":{"price":"89.90"},"aggregateRating":{"ratingValue":"4.8","reviewCount":"120"}}</script>';
+    const cProva = classificarHtmlMl(200, "https://www.mercadolivre.com.br/p/MLB12345678", htmlProva, "MLB12345678");
+    const cBloq = classificarHtmlMl(200, "https://www.mercadolivre.com.br/gz/account-verification?go=x", htmlProva, "MLB12345678");
+    const cOutro = classificarHtmlMl(200, "https://www.mercadolivre.com.br/p/MLB87654321", htmlProva, "MLB12345678");
+    const mescla1 = mesclarProvaMl({ preco: 99.9, nota: null, reviews_total: null }, cProva.dados, 79.9);
+    const mescla2 = mesclarProvaMl({ preco: 99.9, nota: 4.9, reviews_total: 55 }, cProva.dados, null);
+    console.log("[dry-run] html_ml", { prova: cProva.com_prova, bloq: cBloq.bloqueado, outro: cOutro.bloqueado,
+      mescla1, mescla2_nota: mescla2.nota, keywords: SHOPEE_KEYWORDS.length, kw1: SHOPEE_KEYWORDS[1] });
+    if (!cProva.ok || !cProva.com_prova || !cBloq.bloqueado || cBloq.dados.nota !== null
+      || !cOutro.bloqueado || mescla1.preco !== 99.9 || mescla1.nota !== 4.8 || mescla1.reviews_total !== 120
+      || mescla2.nota !== 4.9 || mescla2.reviews_total !== 55
+      || SHOPEE_KEYWORDS[0] !== "organizador" || SHOPEE_KEYWORDS[1] !== "pochete de perna"
+      || !SHOPEE_KEYWORDS.includes("bolsa transversal antirroubo")
+      || !SHOPEE_KEYWORDS.includes("escova elétrica limpeza"))
+      throw new Error("dry-run v263 html_ml falhou");
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
       || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
       || parsePrecoMl("1.234,56") !== 1234.56 || parsePrecoMl("89,90") !== 89.9
@@ -991,6 +1072,6 @@ async function main() {
   } catch {}
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   imprimirDiag();
-  console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} | SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
+  console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
