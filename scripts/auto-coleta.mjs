@@ -74,14 +74,28 @@ async function carregarCredenciaisWorker() {
 // mlFetch unico: TODA chamada a API ML passa aqui. Dominio travado em
 // api.mercadolibre.com, Bearer com token renovado repassado, UA proprio.
 // Sem scraping, sem pagina de login, sem fallback HTML.
-async function mlFetch(caminho, op = {}) {
+let ML_ULTIMA_CHAMADA = 0;
+async function mlFetch(caminho, op = {}, tentativa = 0) {
   const url = new URL(String(caminho || ""), "https://api.mercadolibre.com");
   if (url.hostname !== "api.mercadolibre.com") throw new Error("mlFetch dominio recusado");
+  // Catalogo tem limite local: ritmo sequencial + 1 retry curto no 429.
+  if (url.pathname.startsWith("/products")) {
+    const espera = 1200 - (Date.now() - ML_ULTIMA_CHAMADA);
+    if (espera > 0) await pausa(espera);
+    ML_ULTIMA_CHAMADA = Date.now();
+  }
   const headers = { "User-Agent": "PapagaioStoreBot/1.0 (+https://papagaiostore.com.br)",
     Accept: "application/json",
     ...((ML_TOKEN_CACHE || ML_ACCESS_TOKEN) ? { Authorization: `Bearer ${ML_TOKEN_CACHE || ML_ACCESS_TOKEN}` } : {}),
     ...(op.headers || {}) };
-  return fetchT(url.toString(), { ...op, headers });
+  const r = await fetchT(url.toString(), { ...op, headers });
+  if (r?.status === 429 && tentativa < 1 && url.pathname.startsWith("/products")) {
+    try { await r.body?.cancel(); } catch {}
+    console.warn("[ml-catalogo] local_rate_limited; nova tentativa em 6s");
+    await pausa(6000);
+    return mlFetch(caminho, op, tentativa + 1);
+  }
+  return r;
 }
 // OAuth obrigatorio antes do catalogo: refresh_token primeiro (se houver),
 // senao client_credentials, com Secrets ML_*, cacheado em memoria.
