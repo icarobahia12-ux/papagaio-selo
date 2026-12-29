@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v230 plano final (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
 // ML: posts dos canais públicos Telegram promonoalvo_achadinhos/GrupoPromoZilla/promobit com texto,
 // preço anunciado e link; redirect até catálogo/item, validação só pela
 // API oficial de catálogo + HTML canônico leve (JSON-LD/meta). Nunca chama
@@ -197,12 +197,38 @@ let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "organizador", devido: t
 const SHOPEE_KEYWORDS = ["organizador", "garrafa térmica", "balança digital", "umidificador", "mini processador"];
 const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {};
 const contarDescarte = (mapa, motivo) => { mapa[motivo] = (mapa[motivo] || 0) + 1; };
+// Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
+const DIAG_ML = { dup: 0, sem_id: 0, http: 0, sem_preco: 0, faixa_preco: 0, review: 0, comissao: 0, outros: 0 };
+const DIAG_SHP = { dup: 0, preco: 0, comissao: 0, vendas: 0, nota: 0, outros: 0 };
+const DIAG_AMOSTRAS = { ml_faixa_preco: 0, ml_review: 0, shp: 0 };
+let ML_DIAG_CONTADO = false;
+function diagMl(campo, amostra) {
+  try {
+    if (Object.prototype.hasOwnProperty.call(DIAG_ML, campo)) DIAG_ML[campo]++;
+    ML_DIAG_CONTADO = true;
+    if (campo === "faixa_preco" && DIAG_AMOSTRAS.ml_faixa_preco < 3) {
+      DIAG_AMOSTRAS.ml_faixa_preco++;
+      console.log(`[ML_DIAG_FAIXA_PRECO] id=${amostra?.id || "?"} preco_lido=${amostra?.preco ?? "null"} titulo=${String(amostra?.titulo || "").slice(0, 35)}`);
+    }
+    if (campo === "review" && DIAG_AMOSTRAS.ml_review < 3) {
+      DIAG_AMOSTRAS.ml_review++;
+      console.log(`[ML_DIAG_REVIEW] id=${amostra?.id || "?"} nota=${amostra?.nota ?? "null"} reviews=${amostra?.reviews_total ?? "null"} titulo=${String(amostra?.titulo || "").slice(0, 35)}`);
+    }
+  } catch {}
+}
+function diagShp(campo) {
+  try { if (Object.prototype.hasOwnProperty.call(DIAG_SHP, campo)) DIAG_SHP[campo]++; } catch {}
+}
+function imprimirDiag() {
+  console.log(`DIAG_ML: dup=${DIAG_ML.dup} sem_id=${DIAG_ML.sem_id} http=${DIAG_ML.http} sem_preco=${DIAG_ML.sem_preco} faixa_preco=${DIAG_ML.faixa_preco} review=${DIAG_ML.review} comissao=${DIAG_ML.comissao} outros=${DIAG_ML.outros}`);
+  console.log(`DIAG_SHP: dup=${DIAG_SHP.dup} preco=${DIAG_SHP.preco} comissao=${DIAG_SHP.comissao} vendas=${DIAG_SHP.vendas} nota=${DIAG_SHP.nota} outros=${DIAG_SHP.outros}`);
+}
 const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, cat_api_200: 0, html_200: 0, ml_ok: 0, ml_403: 0,
   ml_oauth_erro: null, ml_oauth_fonte: null, ml_auth_status: null, ml_item_err: null, shopee_err: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
-  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS };
+  status_busca: null, buscas: [], resolucoes: [], duracao_ms: 0, ml_tg: 0, ml_wpp: 0, ml_consultados: 0, ml_standby: 0, ml_quarentena: 0, ml_descartados: ML_DESCARTADOS, shopee_cursor: null, shopee_brutos: 0, shopee_oficial: 0, shopee_sombra: 0, shopee_tentativa: false, shopee_descartados: SHP_DESCARTADOS, diag_ml: DIAG_ML, diag_shp: DIAG_SHP };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
 function itemMlDeDados(d) {
   const preco = d.preco != null ? Number(d.preco) : null;
@@ -321,8 +347,8 @@ function caracteristicasCatalogoMl(j, titulo) {
 async function produtoCatalogoMl(catalogId, oferta = {}) {
   try {
     const id = String(catalogId || "").toUpperCase();
-    if (!/^MLB\d{8,12}$/.test(id)) return null;
-    if (ML_CONSULTAS >= 20) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); return null; }
+    if (!/^MLB\d{8,12}$/.test(id)) { diagMl("sem_id"); return null; }
+    if (ML_CONSULTAS >= 20) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); diagMl("outros"); return null; }
     ML_CONSULTAS++; ML_FUNIL.ml_consultados = ML_CONSULTAS;
     const r = await mlFetch(`/products/${id}`).catch(() => null);
     if (!r?.ok) {
@@ -331,10 +357,11 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
       const je = r ? await r.json().catch(() => null) : null;
       ML_ITEM_ERR = erroCurto(je, r?.status || "rede"); ML_FUNIL.ml_item_err = ML_ITEM_ERR;
       console.warn(`[ml-catalogo] ${id} status=${r?.status || "rede"} erro=${ML_ITEM_ERR}`);
+      diagMl("http");
       return null;
     }
     const j = await r.json().catch(() => null);
-    if (!j || typeof j !== "object") return null;
+    if (!j || typeof j !== "object") { diagMl("outros"); return null; }
     ML_FUNIL.cat_api_200++; ML_FUNIL.status_item_ok = ML_FUNIL.cat_api_200; ML_FUNIL.status_item = "ok";
     const vencedor = j.buy_box_winner && typeof j.buy_box_winner === "object" ? j.buy_box_winner : {};
     const idDe = (v) => { const m = String(v || "").match(/MLB-?(\d{8,12})/i); return m ? "MLB" + m[1] : null; };
@@ -375,6 +402,7 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
     ML_ITEM_ERR = `catalogo_excecao_${String(e?.message || e).replace(/\s+/g, "_").slice(0, 80)}`;
     ML_FUNIL.ml_item_err = ML_ITEM_ERR;
     console.warn(`[ml-catalogo] ${catalogId} ${ML_ITEM_ERR}`);
+    diagMl("outros");
     return null;
   }
 }
@@ -392,8 +420,8 @@ function tituloCombinaMl(consulta, resultado) {
 async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
   try {
     const titulo = txt(tituloLimpo);
-    if (!titulo || titulo.length < 8) return null;
-    if (ML_CONSULTAS >= 20) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); return null; }
+    if (!titulo || titulo.length < 8) { diagMl("sem_id"); return null; }
+    if (ML_CONSULTAS >= 20) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); diagMl("outros"); return null; }
     ML_CONSULTAS++; ML_FUNIL.ml_consultados = ML_CONSULTAS;
     const r = await mlFetch(`/products/search?status=active&site_id=MLB&q=${encodeURIComponent(titulo)}&limit=3`).catch(() => null);
     if (!r?.ok) {
@@ -402,6 +430,7 @@ async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
       const je = r ? await r.json().catch(() => null) : null;
       ML_ITEM_ERR = erroCurto(je, r?.status || "rede"); ML_FUNIL.ml_item_err = ML_ITEM_ERR;
       console.warn(`[ml-catalogo-busca] status=${r?.status || "rede"} erro=${ML_ITEM_ERR}`);
+      diagMl("http");
       return null;
     }
     ML_FUNIL.cat_api_200++; ML_FUNIL.status_item_ok = ML_FUNIL.cat_api_200; ML_FUNIL.status_item = "ok";
@@ -414,6 +443,7 @@ async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
       ML_ITEM_ERR = `catalogo_busca_sem_compativel_${lista.length}`;
       ML_FUNIL.ml_item_err = ML_ITEM_ERR;
       console.warn(`[ml-catalogo-busca] ${ML_ITEM_ERR}`);
+      diagMl("sem_id");
       return null;
     }
     return produtoCatalogoMl(String(escolhido.id).toUpperCase(), oferta);
@@ -421,6 +451,7 @@ async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
     ML_ITEM_ERR = `catalogo_busca_excecao_${String(e?.message || e).replace(/\s+/g, "_").slice(0, 80)}`;
     ML_FUNIL.ml_item_err = ML_ITEM_ERR;
     console.warn(`[ml-catalogo-busca] ${ML_ITEM_ERR}`);
+    diagMl("outros");
     return null;
   }
 }
@@ -587,35 +618,50 @@ async function processarResolvidasMl(resolvidas, tetoLocal) {
   const out = [], vistos = new Set();
   for (const oferta of resolvidas) {
     try {
-      if (ML_CONSULTAS >= tetoLocal) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); continue; }
+      if (ML_CONSULTAS >= tetoLocal) { contarDescarte(ML_DESCARTADOS, "teto_consultas"); diagMl("outros"); continue; }
       const chave = oferta.catalog_id || oferta.item_id
         || String(oferta.titulo_busca || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      if (!chave || vistos.has(chave)) { contarDescarte(ML_DESCARTADOS, "duplicado_rodada"); continue; }
+      if (!chave) { contarDescarte(ML_DESCARTADOS, "sem_id"); diagMl("sem_id"); continue; }
+      if (vistos.has(chave)) { contarDescarte(ML_DESCARTADOS, "duplicado_rodada"); diagMl("dup"); continue; }
       vistos.add(chave);
       if ((oferta.catalog_id && ML_SEEN.has(oferta.catalog_id))
         || (oferta.item_id && ML_SEEN.has(oferta.item_id))) {
-        contarDescarte(ML_DESCARTADOS, "seen"); continue;
+        contarDescarte(ML_DESCARTADOS, "seen"); diagMl("dup"); continue;
       }
       ML_FUNIL.avaliados++;
+      ML_DIAG_CONTADO = false;
       const item = oferta.catalog_id
         ? await produtoCatalogoMl(oferta.catalog_id, oferta)
         : await buscarCatalogoMl(oferta.titulo_busca, oferta);
-      if (!item) { ML_FUNIL.descartados_sem_dados++; contarDescarte(ML_DESCARTADOS, "sem_dados"); continue; }
+      if (!item) { ML_FUNIL.descartados_sem_dados++; contarDescarte(ML_DESCARTADOS, "sem_dados");
+        if (!ML_DIAG_CONTADO) diagMl(oferta.catalog_id || oferta.item_id ? "outros" : "sem_id");
+        continue; }
       if (item.catalog_product_id && ML_SEEN.has(item.catalog_product_id)) {
-        contarDescarte(ML_DESCARTADOS, "seen"); continue;
+        contarDescarte(ML_DESCARTADOS, "seen"); diagMl("dup"); continue;
       }
       const classificado = classificarMl(item);
-      if (classificado) { out.push(classificado); continue; }
-      if (!(item.preco >= 79.9 && item.preco <= 149.9)) {
+      if (classificado) {
+        if (classificado.quarentena_ml) {
+          const faltas = [item.nota == null ? "nota_ausente" : null,
+            item.reviews_total == null ? "reviews_ausente" : null].filter(Boolean).join("+") || "prova_incompleta";
+          console.log(`[ML_QUARENTENA] id=${item.catalog_product_id || item.item_id_ml || chave} motivo=${faltas} preco=${item.preco ?? "null"} nota=${item.nota ?? "null"} reviews=${item.reviews_total ?? "null"} titulo=${String(item.titulo || item.nome || "").slice(0, 35)}`);
+        }
+        out.push(classificado); continue;
+      }
+      const idDiag = item.catalog_product_id || item.item_id_ml || chave;
+      if (!(Number(item.preco) > 0)) {
+        ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "sem_preco"); diagMl("sem_preco");
+      } else if (!(item.preco >= 79.9 && item.preco <= 149.9)) {
         ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "preco");
-        console.log(`[ML_PRECO_FORA] ${item.catalog_product_id || item.item_id_ml || chave} | preco_lido=${item.preco} | titulo=${String(item.titulo || item.nome || "").slice(0, 35)}`);
-      } else if (!((item.nota == null || item.nota >= 4.7)
-        && (item.reviews_total == null || item.reviews_total >= 35))) {
+        diagMl("faixa_preco", { id: idDiag, preco: item.preco, titulo: item.titulo || item.nome });
+        console.log(`[ML_PRECO_FORA] ${idDiag} | preco_lido=${item.preco} | titulo=${String(item.titulo || item.nome || "").slice(0, 35)}`);
+      } else if (item.nota == null || item.reviews_total == null || item.nota < 4.7 || item.reviews_total < 35) {
         ML_FUNIL.descartados_nota_reviews++; contarDescarte(ML_DESCARTADOS, "nota_reviews");
+        diagMl("review", { id: idDiag, nota: item.nota, reviews_total: item.reviews_total, titulo: item.titulo || item.nome });
       } else if (!(Number(item.ganho_estimado) >= 8)) {
-        ML_FUNIL.descartados_ganho++; contarDescarte(ML_DESCARTADOS, "ganho");
-      } else { ML_FUNIL.descartados_outros++; contarDescarte(ML_DESCARTADOS, "outros"); }
-    } catch { contarDescarte(ML_DESCARTADOS, "erro_item"); continue; }
+        ML_FUNIL.descartados_ganho++; contarDescarte(ML_DESCARTADOS, "ganho"); diagMl("comissao");
+      } else { ML_FUNIL.descartados_outros++; contarDescarte(ML_DESCARTADOS, "outros"); diagMl("outros"); }
+    } catch { contarDescarte(ML_DESCARTADOS, "erro_item"); diagMl("outros"); continue; }
     await pausa(400);
   }
   return out;
@@ -695,11 +741,15 @@ async function coletarMlListagem() {
   for (const o of ofertas) {
     if (o.preco_tg != null && (o.preco_tg < 79.9 || o.preco_tg > 149.9)) {
       ML_FUNIL.descartados_preco++; contarDescarte(ML_DESCARTADOS, "preco_postagem");
+      diagMl("faixa_preco", { id: "postagem", preco: o.preco_tg, titulo: o.titulo_tg });
       continue;
     }
     candidatas.push(o);
   }
   candidatas.sort((a, b) => (a.preco_tg == null) - (b.preco_tg == null));
+  if (candidatas.length > 40) {
+    for (let i = 40; i < candidatas.length; i++) { contarDescarte(ML_DESCARTADOS, "teto_resolucao"); diagMl("outros"); }
+  }
   const resolvidas = [];
   for (let i = 0; i < Math.min(candidatas.length, 40); i++) {
     try { resolvidas.push(await resolverOfertaMl(candidatas[i], i < 4)); } catch { continue; }
@@ -738,6 +788,7 @@ function itemShopeeNode(n) {
 function avaliarShopeeBrutos(brutos) {
   const out = [];
   ML_FUNIL.shopee_brutos = brutos.length;
+  const vistosShp = new Set();
   for (const raw of brutos) {
     try {
       const i = raw?.productName ? itemShopeeNode(raw) : { ...raw, fonte: "shopee_open_api" };
@@ -746,9 +797,25 @@ function avaliarShopeeBrutos(brutos) {
         && Number(i.ganho_estimado) >= 5.5;
       if (sombraOk) ML_FUNIL.shopee_sombra++;
       const pre = preFiltro(i);
-      if (pre.ok) { ML_FUNIL.shopee_oficial++; out.push(i); }
-      else contarDescarte(SHP_DESCARTADOS, pre.motivos[0] || "fora_filtro_oficial");
-    } catch { contarDescarte(SHP_DESCARTADOS, "erro_item"); continue; }
+      const chaveShp = String((i.shop_id && i.item_id) ? `${i.shop_id}:${i.item_id}` : (i.item_id || i.produto_url || i.link || "")).toLowerCase();
+      const duplicadoShp = !!(chaveShp && vistosShp.has(chaveShp));
+      if (chaveShp) vistosShp.add(chaveShp);
+      if (pre.ok && !duplicadoShp) { ML_FUNIL.shopee_oficial++; out.push(i); }
+      else {
+        contarDescarte(SHP_DESCARTADOS, duplicadoShp ? "duplicado" : (pre.motivos[0] || "fora_filtro_oficial"));
+        let motivoDiag = "outros";
+        if (duplicadoShp) motivoDiag = "dup";
+        else if (!(Number(i.preco) >= 29.9 && Number(i.preco) <= 119.9)) motivoDiag = "preco";
+        else if (!(Number(i.nota) >= 4.8)) motivoDiag = "nota";
+        else if (!(Number(i.vendidos) >= 150 && Number(i.vendidos) <= 1500)) motivoDiag = "vendas";
+        else if (!(Number(i.ganho_estimado) >= 8)) motivoDiag = "comissao";
+        diagShp(motivoDiag);
+        if (DIAG_AMOSTRAS.shp < 3) {
+          DIAG_AMOSTRAS.shp++;
+          console.log(`[SHP_DIAG_DESCARTE] itemId=${i.item_id ?? raw?.itemId ?? "null"} price=${i.preco ?? "null"} commissionRate=${i.commissionRate ?? raw?.commissionRate ?? "null"} comissao_pct=${i.comissao_pct ?? "null"} ganho=${i.ganho_estimado ?? "null"} sales=${i.vendidos ?? "null"} ratingStar=${i.nota ?? "null"} motivo=${motivoDiag} motivos=${pre.motivos.join(",") || "duplicado"}`);
+        }
+      }
+    } catch { contarDescarte(SHP_DESCARTADOS, "erro_item"); diagShp("outros"); continue; }
   }
   ML_FUNIL.shopee_ok = out.length;
   return out;
@@ -798,7 +865,13 @@ async function coletarShopee() {
     ML_FUNIL.shopee_brutos = Number(j?.brutos) || 0;
     ML_FUNIL.shopee_oficial = Number(j?.oficial) || 0;
     ML_FUNIL.shopee_sombra = Number(j?.sombra) || 0;
-    for (const [k, v] of Object.entries(j?.descartados || {})) SHP_DESCARTADOS[k] = Number(v) || 0;
+    for (const [k, v] of Object.entries(j?.descartados || {})) {
+      SHP_DESCARTADOS[k] = Number(v) || 0;
+      const campo = /duplic|seen/.test(k) ? "dup" : /preco/.test(k) ? "preco"
+        : /ganho|comiss/.test(k) ? "comissao" : /vend|sales/.test(k) ? "vendas"
+        : /nota|rating/.test(k) ? "nota" : "outros";
+      DIAG_SHP[campo] += Number(v) || 0;
+    }
     if (!r.ok || !j?.ok) {
       if (/disjuntor|quota|10000|limite/i.test(String(j?.motivo || ""))) ML_FUNIL.shopee_limite = 1;
       SHOPEE_ERR = String(j?.motivo || j?.message || r.status || "rede").replace(/\s+/g, "_").slice(0, 120);
@@ -837,12 +910,21 @@ async function main() {
     const quarentena = classificarMl({ ...mock, nota: null, reviews_total: null, ganho_estimado: 11.99 });
     console.log("[dry-run] preco_seguro", precoSeguro, "quarentena", !!quarentena?.quarentena_ml);
     if (precoSeguro[0] !== 99.9 || precoSeguro[1] !== null || precoSeguro[2] !== null
-      || precoSeguro[3] !== 99.9 || !quarentena?.quarentena_ml) throw new Error("dry-run v230 falhou");
+      || precoSeguro[3] !== 99.9 || !quarentena?.quarentena_ml) throw new Error("dry-run v231 falhou");
+    avaliarShopeeBrutos([
+      { itemId: 1, shopId: 1, productName: "Organizador Teste", imageUrl: "https://x/y.jpg", priceMin: 20, offerLink: "https://s.shopee.com.br/a", commissionRate: 0.2, sales: 500, ratingStar: 4.9 },
+      { itemId: 2, shopId: 1, productName: "Garrafa Teste", imageUrl: "https://x/y.jpg", priceMin: 60, offerLink: "https://s.shopee.com.br/b", commissionRate: 0.2, sales: 500, ratingStar: 4.5 },
+      { itemId: 3, shopId: 1, productName: "Balanca Teste", imageUrl: "https://x/y.jpg", priceMin: 60, offerLink: "https://s.shopee.com.br/c", commissionRate: 0.05, sales: 500, ratingStar: 4.9 }]);
+    diagMl("faixa_preco", { id: "MLB12345678", preco: 200, titulo: "Produto Teste Fora Faixa" });
+    diagMl("review", { id: "MLB87654321", nota: 4.5, reviews_total: 10, titulo: "Produto Teste Review Baixo" });
+    imprimirDiag();
+    if (DIAG_SHP.preco !== 1 || DIAG_SHP.nota !== 1 || DIAG_SHP.comissao !== 1
+      || DIAG_ML.faixa_preco !== 1 || DIAG_ML.review !== 1) throw new Error("dry-run v231 diag falhou");
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
       || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
       || parsePrecoMl("1.234,56") !== 1234.56 || parsePrecoMl("89,90") !== 89.9
       || parsePrecoMl("89.90") !== 89.9 || parsePrecoMl(0) !== null || parsePrecoMl("abc") !== null
-      || janela.length !== 50) throw new Error("dry-run v230 falhou");
+      || janela.length !== 50) throw new Error("dry-run v231 falhou");
     return;
   }
   await tokenGithub().catch(() => "");
@@ -865,6 +947,8 @@ async function main() {
   const ml = await coletarMlListagem().catch(() => []);
   const finais = [];
   const a = dedupe(shopee), b = dedupe(ml);
+  if (shopee.length > a.length) DIAG_SHP.dup += shopee.length - a.length;
+  if (ml.length > b.length) DIAG_ML.dup += ml.length - b.length;
   const mlProntos = b.filter((x) => !x.quarentena_ml), mlQuarentena = b.filter((x) => x.quarentena_ml);
   for (let i = 0; finais.length < MAX && (i < a.length || i < mlProntos.length); i++) {
     try { if (i < a.length && preFiltro(a[i]).ok) finais.push(a[i]); } catch {}
@@ -883,7 +967,7 @@ async function main() {
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   // POST sempre (mesmo 0 itens) p/ gravar funil + ACK no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v230", coletado_em: new Date().toISOString(),
+    body: JSON.stringify({ origem: "coletor-github-v231", coletado_em: new Date().toISOString(),
       itens: finais, wpp_ack: ML_WPP_ACK.slice(0, 10), ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
@@ -894,6 +978,7 @@ async function main() {
     workerMs = Number(ji?.duracao_ms) || 0;
   } catch {}
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
+  imprimirDiag();
   console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} | SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
