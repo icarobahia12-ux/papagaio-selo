@@ -171,18 +171,19 @@ function preFiltro(item) {
     if (!/^https?:\/\//i.test(String(i.foto || ""))) motivos.push("sem_foto_http");
     if (!(Number(i.preco) > 0)) motivos.push("sem_preco_positivo");
     if (!txt(i.nome || i.titulo)) motivos.push("sem_titulo");
-    const prova = i.loja === "shopee" ? (i.vendidos != null && i.nota != null)
+    const prova = i.loja === "shopee" ? ((i.vendidos != null && i.nota != null) || i.revisao_curadoria_shopee === true)
       : ((i.reviews_total != null && i.nota != null) || i.revisao_curadoria_ml === true || i.quarentena_ml === true);
     if (!prova) motivos.push("sem_prova_social");
     if (i.loja === "mercadolivre" && (i.preco < ML_PRECO_MIN || i.preco > ML_PRECO_MAX
       || (i.nota != null && i.nota < 4.5) || (i.reviews_total != null && i.reviews_total < 10)
       || (!(i.revisao_curadoria_ml || i.quarentena_ml) && (i.nota == null || i.reviews_total == null)))) motivos.push("fora_filtro_ml");
-    if (i.loja === "shopee" && (i.preco < 29.9 || i.preco > 119.9 || i.nota < 4.8 || i.vendidos < 150 || i.vendidos > 1500)) motivos.push("fora_filtro_shopee");
+    if (i.loja === "shopee" && !i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 119.9 || i.nota < 4.8 || i.vendidos < 150 || i.vendidos > 1500)) motivos.push("fora_filtro_shopee");
+    if (i.loja === "shopee" && i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 119.9 || !(i.shop_id && i.item_id))) motivos.push("fora_filtro_shopee_revisao");
     // Ganho: Shopee >=R$8; ML proporcional 3,50/8, aliquota 12%.
     const ganho = i.ganho_estimado != null ? Number(i.ganho_estimado)
       : (i.loja === "mercadolivre" && Number(i.preco) > 0 ? Number(i.preco) * 0.12 : null);
     const ganhoMin = i.loja === "mercadolivre" ? ganhoMinMl() : 8;
-    if (ganho == null || ganho < ganhoMin) motivos.push("ganho_abaixo_minimo");
+    if (!i.revisao_curadoria_shopee && (ganho == null || ganho < ganhoMin)) motivos.push("ganho_abaixo_minimo");
     return { ok: !motivos.length, motivos };
   } catch { return { ok: false, motivos: ["erro_item"] }; }
 }
@@ -720,7 +721,10 @@ function ofertasShopeeTelegram(html, canal = "", limitePosts = 25) {
         const textoAntes = textoHtmlTelegram(antesHtml);
         const titulo = tituloTelegram(textoAntes) || tituloTelegram(textoTodo);
         const preco = precoTelegram(textoAntes) ?? (urls.length === 1 ? precoTelegram(textoTodo) : null);
+        const fotoM = dec(bloco).match(/tgme_widget_message_photo_wrap[^>]*background-image:\s*url\(['"]?(https:\/\/[^'")]+)/i)
+          || dec(bloco).match(/<img[^>]+src="(https:\/\/cdn[^"]*telesco\.pe[^"]+)"/i);
         achadas.push({ link: u.toString(), titulo, preco_anunciado: preco,
+          foto: fotoM ? fotoM[1] : null,
           fonte: "telegram_shopee", canal, score: scoreFonte(titulo, preco),
           texto_post: textoTodo.slice(0, 800) });
       }
@@ -971,6 +975,7 @@ async function coletarFilaWhatsAppProcesso6() {
       if (titulo && !tituloBloqueadoFonte(titulo)
         && !(preco != null && (preco < 29.9 || preco > 119.9))) {
         CANDIDATOS_SHOPEE.push({ link: String(x.link || ""), titulo,
+          foto: /^https:\/\//i.test(String(x.foto || x.imagem || "")) ? String(x.foto || x.imagem) : null,
           preco_anunciado: preco, fonte: "whatsapp_shopee", grupo: x.grupo || null,
           score: scoreFonte(titulo, preco) });
         ML_FUNIL.wpp_shopee_enfileirados++;
@@ -1180,6 +1185,36 @@ async function resolverIdsShopee(link) {
     break;
   }
   return idsShopeeColetor(atual);
+}
+// v266: candidato Telegram/WhatsApp com titulo+foto do post+preco na faixa
+// avanca p/ revisao Curadoria sem API (conferindo prova/link, fora standby).
+async function coletarShopeeRevisao() {
+  const ordenados = [...new Map([SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE]
+    .filter((x) => x?.link && x?.foto && x?.titulo
+      && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9
+      && !tituloBloqueadoFonte(x.titulo))
+    .map((x) => [x.link, x])).values()]
+    .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 3);
+  const out = [];
+  for (const cand of ordenados) {
+    try {
+      const ids = await resolverIdsShopee(cand.link).catch(() => null);
+      if (!ids) { console.log(`[shopee-revisao] sem_ids titulo=${String(cand.titulo).slice(0, 50)}`); continue; }
+      out.push({ loja: "shopee", fonte: cand.fonte || "telegram_shopee",
+        nome: cand.titulo, titulo: cand.titulo, foto: cand.foto,
+        preco: cand.preco_anunciado, nota: null, vendidos: null, comissao_pct: null,
+        link: null, link_origem: cand.link,
+        produto_url: `https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`,
+        shop_id: String(ids.shopId), item_id: String(ids.itemId),
+        revisao_curadoria_shopee: true, caracteristicas_reais: [cand.titulo] });
+      if (SHOPEE_CANDIDATO_TOP?.link === cand.link) CANDIDATOS_SHOPEE_ACK.push(cand.link);
+      CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE.filter((x) => x.link !== cand.link);
+      console.log(`[shopee-revisao] avancou sem API titulo=${String(cand.titulo).slice(0, 60)}`);
+    } catch { continue; }
+    await pausa(300);
+  }
+  ML_FUNIL.shopee_revisao_enviados = out.length;
+  return out;
 }
 async function coletarShopee() {
   try {
@@ -1401,10 +1436,13 @@ async function main() {
   // e WhatsApp processo6; depois Shopee usa 1 GraphQL no melhor candidato
   // se a janela estiver devida, senao keyword. ML segue depois.
   await tokenMl().catch(() => false);
-  await coletarTendenciasRss().catch(() => []);
+  // v266 tendencias RSS pausadas: so termo, nenhum candidato Shopee valido.
+  // await coletarTendenciasRss().catch(() => []);
   await coletarTelegramShopee().catch(() => []);
   await coletarFilaWhatsAppProcesso6().catch(() => null);
-  const shopee = await coletarShopee().catch(() => []);
+  const shopeeApi = await coletarShopee().catch(() => []);
+  const shopeeRevisao = await coletarShopeeRevisao().catch(() => []);
+  const shopee = [...shopeeApi, ...shopeeRevisao];
   const ml = await coletarMlListagem().catch(() => []);
   const finais = [];
   const a = dedupe(shopee), b = dedupe(ml);
