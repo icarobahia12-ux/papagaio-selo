@@ -32,7 +32,8 @@ const atualizarEnvCheck = () => { ENV_CHECK.ml_id = !!ML_CLIENT_ID; ENV_CHECK.ml
   ENV_CHECK.sh_sec = !!(SHOPEE_SECRET || SHOPEE_APP_SECRET); return ENV_CHECK; };
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
 const num = (v) => { if (v == null || v === "") return null; const n = Number(String(v).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
-const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const dec = (s) => String(s || "").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 const erroCurto = (j, status) => String(j?.message || j?.error || j?.error_description || j?.cause?.[0]?.message || status || "rede").replace(/\s+/g, "_").slice(0, 120);
 async function fetchT(url, op = {}) {
@@ -180,6 +181,23 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
   status_busca: null, buscas: [], resolucoes: [] };
+const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
+function itemMlDeDados(d) {
+  const preco = d.preco != null ? Number(d.preco) : null;
+  const caracteristicas = Array.isArray(d.caracteristicas) && d.caracteristicas.length
+    ? d.caracteristicas : [d.titulo].filter(Boolean);
+  return { fonte: d.fonte || "ml_telegram_catalogo_api", loja: "mercadolivre",
+    nome: d.titulo, titulo: d.titulo, foto: fotoMl(d.foto), preco,
+    nota: d.nota != null ? Number(d.nota) : null,
+    reviews_total: d.reviews_total != null ? Number(d.reviews_total) : null,
+    vendidos: d.vendidos != null ? Number(d.vendidos) : null,
+    ganho_estimado: preco != null && Number.isFinite(preco) ? Math.round(preco * 0.12 * 100) / 100 : null,
+    link: d.permalink, produto_url: String(d.permalink || "").split("?")[0],
+    item_id_ml: d.item_id_ml, catalog_product_id: txt(d.catalog_product_id),
+    categoria_ml: txt(d.categoria_ml), origem_validacao: txt(d.origem_validacao),
+    preco_fonte: txt(d.preco_fonte), prova_fonte: txt(d.prova_fonte),
+    condicao_ml: d.condicao_ml || null, caracteristicas_reais: caracteristicas };
+}
 const UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const numeroMl = (v) => {
   if (v == null || v === "") return null;
@@ -316,7 +334,12 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
     item.produto_url = produtoUrl;
     ML_FUNIL.ml_ok++;
     return item;
-  } catch { return null; }
+  } catch (e) {
+    ML_ITEM_ERR = `catalogo_excecao_${String(e?.message || e).replace(/\s+/g, "_").slice(0, 80)}`;
+    ML_FUNIL.ml_item_err = ML_ITEM_ERR;
+    console.warn(`[ml-catalogo] ${catalogId} ${ML_ITEM_ERR}`);
+    return null;
+  }
 }
 const tokensTituloMl = (t) => new Set(String(t || "").toLowerCase().normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
@@ -348,9 +371,19 @@ async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
     const escolhido = lista.find((x) => x && /^MLB\d{8,12}$/i.test(String(x.id || ""))
       && Array.isArray(x.pictures) && x.pictures.length
       && tituloCombinaMl(titulo, x.name || x.title || "")) || null;
-    if (!escolhido) { console.warn("[ml-catalogo-busca] sem resultado compativel com foto/id"); return null; }
+    if (!escolhido) {
+      ML_ITEM_ERR = `catalogo_busca_sem_compativel_${lista.length}`;
+      ML_FUNIL.ml_item_err = ML_ITEM_ERR;
+      console.warn(`[ml-catalogo-busca] ${ML_ITEM_ERR}`);
+      return null;
+    }
     return produtoCatalogoMl(String(escolhido.id).toUpperCase(), oferta);
-  } catch { return null; }
+  } catch (e) {
+    ML_ITEM_ERR = `catalogo_busca_excecao_${String(e?.message || e).replace(/\s+/g, "_").slice(0, 80)}`;
+    ML_FUNIL.ml_item_err = ML_ITEM_ERR;
+    console.warn(`[ml-catalogo-busca] ${ML_ITEM_ERR}`);
+    return null;
+  }
 }
 const UA_NAVEGADOR = "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
 const ehHostMl = (h) => /(^|\.)mercadolivre\.com(\.br)?$/i.test(h)
@@ -381,9 +414,9 @@ const textoHtmlTelegram = (html) => dec(String(html || "")
 function precoTelegram(texto) {
   const t = String(texto || "");
   const valor = (s) => numeroMl(s);
-  const por = t.match(/\bpor\s+R\$\s*([\d.]+,\d{2})/i);
+  const por = t.match(/\bpor\s+R\$\s*([\d.]+(?:,\d{2})?)/i);
   if (por) return valor(por[1]);
-  for (const m of t.matchAll(/R\$\s*([\d.]+,\d{2})/gi)) {
+  for (const m of t.matchAll(/R\$\s*([\d.]+(?:,\d{2})?)/gi)) {
     const antes = t.slice(Math.max(0, m.index - 24), m.index).toLowerCase();
     if (/\d+\s*x\s*$/.test(antes) || /parcela/.test(antes)) continue;
     const v = valor(m[1]);
@@ -394,11 +427,12 @@ function precoTelegram(texto) {
 function tituloTelegram(texto) {
   const linhas = String(texto || "").split(/\n+/)
     .map((x) => x.replace(/https?:\/\/\S+/gi, " ")
-      .replace(/R\$\s*[\d.]+,\d{2}/gi, " ")
+      .replace(/R\$\s*[\d.]+(?:,\d{2})?/gi, " ")
       .replace(/\b(cupom|codigo|frete gratis|mercado livre|promocao|oferta)\b.*$/i, " ")
       .replace(/^[^\p{L}\p{N}]+/u, "").replace(/\s+/g, " ").trim())
-    .filter((x) => x.length >= 12 && x.length <= 160 && /[a-zà-ÿ]{3}/i.test(x));
-  return linhas.sort((a, b) => b.length - a.length)[0] || null;
+    .filter((x) => x.length >= 12 && x.length <= 220 && /[a-zà-ÿ]{3}/i.test(x)
+      && !/mais grupos|grupos de ofertas|cupons:/i.test(x));
+  return linhas[0] || null;
 }
 function tituloSlugMl(url) {
   try {
@@ -428,7 +462,7 @@ function ofertasMlTelegram(html) {
       if (ini >= 0) {
         const abertura = bloco.indexOf(">", ini);
         const resto = abertura >= 0 ? bloco.slice(abertura + 1) : bloco.slice(ini);
-        const fim = resto.search(/tgme_widget_message_(footer|views|date|info)/i);
+        const fim = resto.search(/tgme_widget_message_(footer|views|date|info|reactions|reply)/i);
         trecho = fim > 0 ? resto.slice(0, fim) : resto;
       }
       const texto = textoHtmlTelegram(trecho);
