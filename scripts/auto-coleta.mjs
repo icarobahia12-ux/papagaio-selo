@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v224 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v225 (GitHub Actions, Node 20, sem dependências).
 // ML: links reais dos canais públicos Telegram gatry/pelando/promobit;
 // resolve /sec/ pelo redirect, catálogo /p/ via /products buy_box_winner,
 // depois /items + /reviews autenticados OAuth, sequencial. Sem busca ML,
@@ -18,13 +18,18 @@ const WORKER_URL = String(process.env.WORKER_URL || "https://papagaio-store-api.
 let INGEST_TOKEN = String(process.env.INGEST_TOKEN || "");
 const ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
 const ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
-const SHOPEE_APP_ID = String(process.env.SHOPEE_APP_ID || ""), SHOPEE_APP_SECRET = String(process.env.SHOPEE_APP_SECRET || "");
+const SHOPEE_APP_ID = String(process.env.SHOPEE_APP_ID || "");
+const SHOPEE_SECRET = String(process.env.SHOPEE_SECRET || process.env.SHOPEE_APP_SECRET || "");
+const SHOPEE_APP_SECRET = SHOPEE_SECRET;
 let ML_ACCESS_TOKEN = String(process.env.ML_ACCESS_TOKEN || "");
 let ML_TOKEN_CACHE = null, ML_TOKEN_PROMISE = null, ML_OAUTH_ERRO = null, ML_OAUTH_FONTE = null;
+let ML_AUTH_STATUS = null, ML_ITEM_ERR = null, SHOPEE_ERR = null;
+console.log(`env_check: ml_id=${!!process.env.ML_CLIENT_ID} ml_sec=${!!process.env.ML_CLIENT_SECRET} ml_ref=${!!process.env.ML_REFRESH_TOKEN} sh_id=${!!process.env.SHOPEE_APP_ID} sh_sec=${!!process.env.SHOPEE_SECRET}`);
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
 const num = (v) => { if (v == null || v === "") return null; const n = Number(String(v).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
 const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+const erroCurto = (j, status) => String(j?.message || j?.error || j?.error_description || j?.cause?.[0]?.message || status || "rede").replace(/\s+/g, "_").slice(0, 120);
 async function fetchT(url, op = {}) {
   const c = new AbortController(); const t = setTimeout(() => c.abort(), TIMEOUT_MS);
   try { return await fetch(url, { ...op, signal: c.signal }); } finally { clearTimeout(t); }
@@ -69,8 +74,8 @@ async function getMlAccessToken() {
         grants.push({ tipo: "client_credentials", corpo: { grant_type: "client_credentials",
           client_id: ML_CLIENT_ID, client_secret: ML_CLIENT_SECRET } });
       if (!grants.length) {
-        ML_OAUTH_ERRO = "sem_env_client_credentials";
-        console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
+        ML_OAUTH_ERRO = "sem_env_client_credentials"; ML_AUTH_STATUS = "sem_env";
+        console.warn(`[ml-oauth] ml_auth_status=${ML_AUTH_STATUS} ml_oauth_erro=${ML_OAUTH_ERRO}`);
       }
       for (const grant of grants) {
         const anterior = ML_ACCESS_TOKEN; ML_ACCESS_TOKEN = ""; ML_TOKEN_CACHE = null;
@@ -78,15 +83,16 @@ async function getMlAccessToken() {
           headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
           body: new URLSearchParams(grant.corpo) }).catch(() => null);
         const j = r ? await r.json().catch(() => null) : null;
+        ML_AUTH_STATUS = r?.status || "rede";
         if (r?.ok && j?.access_token) {
           ML_ACCESS_TOKEN = String(j.access_token); ML_TOKEN_CACHE = ML_ACCESS_TOKEN;
           ML_OAUTH_ERRO = null; ML_OAUTH_FONTE = grant.tipo;
-          console.log(`[ml-oauth] access_token ${grant.tipo} ok`);
+          console.log(`[ml-oauth] ml_auth_status=${ML_AUTH_STATUS} access_token ${grant.tipo} ok`);
           return ML_TOKEN_CACHE;
         }
         ML_ACCESS_TOKEN = anterior;
         ML_OAUTH_ERRO = `${grant.tipo}_http_${r?.status || "rede"}`;
-        console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
+        console.warn(`[ml-oauth] ml_auth_status=${ML_AUTH_STATUS} ml_oauth_erro=${ML_OAUTH_ERRO} ml_auth_err=${erroCurto(j, ML_AUTH_STATUS)}`);
       }
       if (ML_ACCESS_TOKEN) { ML_TOKEN_CACHE = ML_ACCESS_TOKEN; ML_OAUTH_FONTE = "env_access_token"; return ML_TOKEN_CACHE; }
       // Fallback sem caca a chave: Worker ja conectado entrega token curto
@@ -96,10 +102,10 @@ async function getMlAccessToken() {
       if (rw?.ok && jw?.access_token) {
         ML_ACCESS_TOKEN = String(jw.access_token); ML_TOKEN_CACHE = ML_ACCESS_TOKEN;
         ML_OAUTH_FONTE = "worker_fallback";
-        console.log(`[ml-oauth] access_token via Worker (fallback; ml_oauth_erro=${ML_OAUTH_ERRO})`);
+        console.log(`[ml-oauth] ml_auth_status=${ML_AUTH_STATUS || "sem_env"} access_token via Worker (fallback; ml_oauth_erro=${ML_OAUTH_ERRO})`);
         return ML_TOKEN_CACHE;
       }
-      console.warn("[ml-oauth] sem token; etapa ML abortada nesta rodada, selo segue.");
+      console.warn(`[ml-oauth] ml_auth_status=${ML_AUTH_STATUS || "sem_env"} sem token; etapa ML abortada nesta rodada, selo segue.`);
       return null;
     } catch (e) {
       ML_OAUTH_ERRO = ML_OAUTH_ERRO || "rede";
@@ -143,7 +149,7 @@ function dedupe(itens) {
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/gatry", "https://t.me/s/pelando", "https://t.me/s/promobit"];
 const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
-  ml_oauth_erro: null, ml_oauth_fonte: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
+  ml_oauth_erro: null, ml_oauth_fonte: null, ml_auth_status: null, ml_item_err: null, shopee_err: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
@@ -193,7 +199,7 @@ async function produtoCatalogoMl(catalogId, op = {}) {
     const r = await mlFetch(`/products/${catalogId}`).catch(() => null);
     if (!r?.ok) {
       if (r?.status === 403 && op.contar403) ML_FUNIL.ml_403++;
-      if (r) console.warn(`[ml-products] ${catalogId} HTTP ${r.status}`);
+      if (r) { const je = await r.json().catch(() => null); ML_ITEM_ERR = erroCurto(je, r.status); ML_FUNIL.ml_item_err = ML_ITEM_ERR; console.warn(`[ml-products] ${catalogId} ml_auth_status=${ML_AUTH_STATUS || "sem_env"} ml_item_status=${r.status} ml_item_err=${ML_ITEM_ERR}`); }
       return null;
     }
     const j = await r.json().catch(() => null);
@@ -244,7 +250,9 @@ async function itemMlApi(id) {
     if (r?.ok) ML_FUNIL.status_item_ok++; else ML_FUNIL.status_item_erro++;
     if (r?.status === 403) ML_FUNIL.ml_403++;
     if (!r || !r.ok) {
-      if (r) console.warn(`[ml-items] MLB${numero} HTTP ${r.status}`);
+      const je = r ? await r.json().catch(() => null) : null;
+      ML_ITEM_ERR = erroCurto(je, r?.status || "rede"); ML_FUNIL.ml_item_err = ML_ITEM_ERR;
+      console.warn(`[ml-items] MLB${numero} ml_auth_status=${ML_AUTH_STATUS || "sem_env"} ml_item_status=${r?.status || "rede"} ml_item_err=${ML_ITEM_ERR}`);
       // 404 ou ID curto de catalogo: tenta /products/{id} autenticado.
       if (r?.status === 404 || numero.length <= 8) {
         const cat = await produtoCatalogoMl("MLB" + numero, { contar403: r?.status !== 403 });
@@ -465,22 +473,28 @@ async function coletarShopee() {
       const j = r ? await r.json().catch(() => null) : null;
       const erro = JSON.stringify(j?.errors || "").slice(0, 300);
       if (!r?.ok || j?.errors?.length) {
+        SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
+        ML_FUNIL.shopee_err = SHOPEE_ERR;
         if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erro)) {
           ML_FUNIL.shopee_limite = 1;
-          console.warn(`[shopee] shopee_limite=1 pagina=${pagina}; segue ML sem repetir`);
-        } else console.warn(`[shopee] desativada nesta rodada: HTTP ${r?.status || "rede"} ${erro.slice(0, 120)}`);
+          console.warn(`[shopee] shopee_limite=1 shopee_err=${SHOPEE_ERR} pagina=${pagina}; segue ML sem repetir`);
+        } else console.warn(`[shopee] shopee_err=${SHOPEE_ERR} desativada nesta rodada: HTTP ${r?.status || "rede"}`);
         return [];
       }
       brutos = Array.isArray(j?.data?.productOfferV2?.nodes) ? j.data.productOfferV2.nodes : [];
       console.log(`[shopee] open-api direta pagina=${pagina} brutos=${brutos.length}`);
     } else {
+      SHOPEE_ERR = "sem_secrets_fallback_worker"; ML_FUNIL.shopee_err = SHOPEE_ERR;
+      console.warn(`[shopee] shopee_err=${SHOPEE_ERR}`);
       // Sem Secrets no GitHub: credencial existente fica no Worker; a rota
       // autenticada faz a unica GraphQL da rodada (disjuntor no servidor).
       const r = await fetchT(`${WORKER_URL}/api/shopee-ofertas-coletor`, { headers: cab() });
       const j = await r.json().catch(() => null);
       if (!r.ok || !j?.ok) {
         if (/disjuntor|quota|10000|limite/i.test(String(j?.motivo || ""))) ML_FUNIL.shopee_limite = 1;
-        console.warn(`[shopee] desativada nesta rodada: ${j?.motivo || r.status}; segue ML`);
+        SHOPEE_ERR = String(j?.motivo || j?.message || r.status || "rede").replace(/\s+/g, "_").slice(0, 120);
+        ML_FUNIL.shopee_err = SHOPEE_ERR;
+        console.warn(`[shopee] shopee_err=${SHOPEE_ERR} desativada nesta rodada; segue ML`);
         return [];
       }
       brutos = Array.isArray(j.itens) ? j.itens : [];
@@ -495,7 +509,7 @@ async function coletarShopee() {
     ML_FUNIL.shopee_ok = out.length;
     console.log(`[shopee] open-api aprovados=${out.length}`);
     return out;
-  } catch (e) { console.warn(`[shopee] ${e.message}; segue ML`); return []; }
+  } catch (e) { SHOPEE_ERR = String(e?.message || e).replace(/\s+/g, "_").slice(0, 120); ML_FUNIL.shopee_err = SHOPEE_ERR; console.warn(`[shopee] shopee_err=${SHOPEE_ERR}; segue ML`); return []; }
 }
 async function main() {
   if (DRY) {
@@ -522,11 +536,12 @@ async function main() {
     try { if (finais.length < MAX && i < b.length && preFiltro(b[i]).ok) finais.push(b[i]); } catch {}
   }
   console.log(`[coleta] shopee=${a.length} ml=${b.length} enviando=${finais.length}`);
+  ML_FUNIL.ml_auth_status = ML_AUTH_STATUS; ML_FUNIL.ml_item_err = ML_ITEM_ERR; ML_FUNIL.shopee_err = SHOPEE_ERR;
   ML_FUNIL.enviados_worker = finais.filter((i) => i.loja === "mercadolivre").length;
   ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
   // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v224", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v225", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
