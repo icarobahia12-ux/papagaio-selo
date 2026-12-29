@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v227 (GitHub Actions, Node 20, sem dependências).
-// ML: links reais dos canais públicos Telegram gatry/pelando/promobit;
-// resolve /sec/ pelo redirect, catálogo /p/ via /products buy_box_winner,
-// depois /items + /reviews autenticados OAuth, sequencial. Sem busca ML,
-// sem Bing/DDG/scraping ML. OAuth client_credentials dos Secrets; se
+// Coletor Papagaio Store v228 (GitHub Actions, Node 20, sem dependências).
+// ML: posts dos canais públicos Telegram gatry/pelando/promobit com texto,
+// preço anunciado e link; redirect até catálogo/item, validação só pela
+// API oficial de catálogo + HTML canônico leve (JSON-LD/meta). Nunca chama
+// as rotas de anúncio/reviews que retornam 403 no runner. OAuth dos
+// Secrets; se
 // ausente/falhar, log ml_oauth_erro e fallback token curto do Worker
 // (credencial ja no servidor, sem pedir caca a chave). Exit 0 sempre.
 // Shopee: max 1 GraphQL productOfferV2 listType2/sortType2/limit50/page
@@ -35,8 +36,9 @@ const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"'
 const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 const erroCurto = (j, status) => String(j?.message || j?.error || j?.error_description || j?.cause?.[0]?.message || status || "rede").replace(/\s+/g, "_").slice(0, 120);
 async function fetchT(url, op = {}) {
-  const c = new AbortController(); const t = setTimeout(() => c.abort(), TIMEOUT_MS);
-  try { return await fetch(url, { ...op, signal: c.signal }); } finally { clearTimeout(t); }
+  const { timeoutMs, ...resto } = op || {};
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), timeoutMs || TIMEOUT_MS);
+  try { return await fetch(url, { ...resto, signal: c.signal }); } finally { clearTimeout(t); }
 }
 async function tokenGithub() {
   if (INGEST_TOKEN || DRY) return INGEST_TOKEN;
@@ -80,7 +82,7 @@ async function mlFetch(caminho, op = {}) {
     ...(op.headers || {}) };
   return fetchT(url.toString(), { ...op, headers });
 }
-// OAuth obrigatorio antes de /items: refresh_token primeiro (se houver),
+// OAuth obrigatorio antes do catalogo: refresh_token primeiro (se houver),
 // senao client_credentials, com Secrets ML_*, cacheado em memoria.
 // Ausencia/falha registra ml_oauth_erro=<motivo> e tenta o fallback ja
 // existente (token curto do Worker conectado ao ML); so aborta a etapa
@@ -163,7 +165,7 @@ function dedupe(itens) {
   const v = new Set(), out = [];
   for (const i of itens || []) {
     try {
-      const k = String(i.item_id_ml || (i.shop_id && i.item_id ? `${i.shop_id}:${i.item_id}` : "") || i.produto_url || i.link || i.nome || "").toLowerCase();
+      const k = String(i.catalog_product_id || i.item_id_ml || (i.shop_id && i.item_id ? `${i.shop_id}:${i.item_id}` : "") || i.produto_url || i.link || i.nome || "").toLowerCase();
       if (!k || v.has(k)) continue; v.add(k); out.push(i);
     } catch { continue; }
   }
@@ -172,151 +174,196 @@ function dedupe(itens) {
 
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/gatry", "https://t.me/s/pelando", "https://t.me/s/promobit"];
-const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
+const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, cat_api_200: 0, html_200: 0, ml_ok: 0, ml_403: 0,
   ml_oauth_erro: null, ml_oauth_fonte: null, ml_auth_status: null, ml_item_err: null, shopee_err: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
   status_busca: null, buscas: [], resolucoes: [] };
-async function reviewsMl(item) {
+const UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+const numeroMl = (v) => {
+  if (v == null || v === "") return null;
+  if (typeof v === "object") return numeroMl(v.amount ?? v.value ?? v.price ?? null);
+  const s = String(v).trim().replace(/^R\$\s*/i, "").replace(/\s/g, "");
+  const n = Number(s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s);
+  return Number.isFinite(n) ? n : null;
+};
+const primeiroNumeroMl = (...vals) => {
+  for (const v of vals) { const n = numeroMl(v); if (n != null) return n; }
+  return null;
+};
+function fotoCatalogoMl(pictures) {
+  const lista = Array.isArray(pictures) ? pictures : [];
+  let melhor = null, melhorArea = -1;
+  for (const f of lista) {
+    try {
+      const url = txt(f?.secure_url || f?.url || f?.thumbnail || (typeof f === "string" ? f : ""));
+      if (!url) continue;
+      const dims = [f?.max_size, f?.size].map((x) => {
+        const m = String(x || "").match(/(\d+)\s*x\s*(\d+)/i);
+        return m ? Number(m[1]) * Number(m[2]) : 0;
+      });
+      const area = Math.max(...dims, 0);
+      if (area > melhorArea) { melhor = url; melhorArea = area; }
+    } catch { continue; }
+  }
+  return fotoMl(melhor);
+}
+async function lerTextoLimitado(r, maxBytes = 1500000) {
   try {
-    let atual = item;
-    const r = await mlFetch(`/reviews/item/${item.item_id_ml}`).catch(() => null);
-    if (r?.ok) {
-      const j = await r.json().catch(() => null);
-      const total = j?.paging?.total ?? j?.total ?? null;
-      atual = { ...atual, nota: j?.rating_average != null ? Number(j.rating_average) : atual.nota,
-        reviews_total: total != null ? Number(total) : atual.reviews_total };
-    } else if (r) console.warn(`[ml-reviews] ${item.item_id_ml} HTTP ${r.status}`);
-    if ((atual.reviews_total == null || atual.reviews_total < 35) && txt(item.catalog_product_id)) {
-      const rc = await mlFetch(`/reviews/catalog_product/${item.catalog_product_id}`).catch(() => null);
-      if (rc?.ok) {
-        const jc = await rc.json().catch(() => null);
-        const totalC = jc?.paging?.total ?? jc?.total ?? null;
-        if (jc?.rating_average != null) atual = { ...atual, nota: Number(jc.rating_average) };
-        if (totalC != null) atual = { ...atual, reviews_total: Number(totalC) };
-      } else if (rc) console.warn(`[ml-reviews-catalogo] ${item.catalog_product_id} HTTP ${rc.status}`);
+    const buf = await r.arrayBuffer();
+    return new TextDecoder("utf-8").decode(buf.slice(0, maxBytes));
+  } catch { return ""; }
+}
+function dadosJsonLdMl(html) {
+  const out = { preco: null, nota: null, reviews_total: null };
+  const visitar = (v) => {
+    if (!v || typeof v !== "object") return;
+    if (Array.isArray(v)) { v.forEach(visitar); return; }
+    const ofertas = Array.isArray(v.offers) ? v.offers : (v.offers ? [v.offers] : []);
+    for (const o of ofertas) {
+      if (out.preco == null) out.preco = primeiroNumeroMl(o?.price, o?.lowPrice, o?.priceSpecification?.price);
     }
-    return atual;
-  } catch { return item; }
+    const agg = v.aggregateRating || v.aggregate_rating || null;
+    if (agg && typeof agg === "object") {
+      if (out.nota == null) out.nota = primeiroNumeroMl(agg.ratingValue, agg.rating_value);
+      if (out.reviews_total == null) out.reviews_total = primeiroNumeroMl(agg.reviewCount, agg.review_count, agg.ratingCount);
+    }
+    Object.values(v).forEach(visitar);
+  };
+  for (const m of String(html || "").matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { visitar(JSON.parse(dec(m[1]).trim())); } catch { continue; }
+  }
+  if (out.preco == null) {
+    const meta = String(html || "").match(/<meta[^>]+(?:property|name)=["']product:price:amount["'][^>]+content=["']([^"']+)["']/i)
+      || String(html || "").match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']product:price:amount["']/i);
+    if (meta) out.preco = numeroMl(meta[1]);
+  }
+  return out;
 }
-const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
-function itemMlDeDados(d) {
-  const preco = d.preco != null ? Number(d.preco) : null;
-  const caracteristicas = Array.isArray(d.caracteristicas) && d.caracteristicas.length
-    ? d.caracteristicas : [d.titulo].filter(Boolean);
-  return { fonte: d.fonte || "ml_telegram_items_api", loja: "mercadolivre",
-    nome: d.titulo, titulo: d.titulo, foto: fotoMl(d.foto), preco,
-    nota: d.nota != null ? Number(d.nota) : null,
-    reviews_total: d.reviews_total != null ? Number(d.reviews_total) : null,
-    vendidos: d.vendidos != null ? Number(d.vendidos) : null,
-    ganho_estimado: preco != null && Number.isFinite(preco) ? Math.round(preco * 0.12 * 100) / 100 : null,
-    link: d.permalink, produto_url: String(d.permalink || "").split("?")[0],
-    item_id_ml: d.item_id_ml, catalog_product_id: txt(d.catalog_product_id),
-    condicao_ml: d.condicao_ml || null, caracteristicas_reais: caracteristicas };
-}
-// Fallback de catalogo: /products/{id} (name, pictures[0], buy_box_winner)
-// e, sem vencedor completo, /products/{id}/items (primeiro ativo c/ preco).
-// Reviews pelo item vencedor e/ou catalogo, sempre Bearer via mlFetch.
-async function produtoCatalogoMl(catalogId, op = {}) {
+// HTML canonico leve: so preco/nota/reviews literais do JSON-LD/meta.
+// Se bloquear ou vier outro catalogo, nao inventa nem reprova sozinho:
+// o preco da postagem verificada entra como fallback e a prova social
+// continua obrigatoria nos filtros (sem nota/reviews nao envia).
+async function htmlCanonicoMl(catalogId) {
+  const url = `https://www.mercadolivre.com.br/p/${catalogId}`;
   try {
-    const r = await mlFetch(`/products/${catalogId}`).catch(() => null);
+    const r = await fetchT(url, { method: "GET", redirect: "follow", timeoutMs: 6000,
+      headers: { "User-Agent": UA_DESKTOP, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
+    if (!r?.ok) { try { await r?.body?.cancel(); } catch {} return { status: r?.status || "rede", preco: null, nota: null, reviews_total: null }; }
+    const final = String(r.url || url);
+    const outro = final.match(/\/p\/(MLB\d{8,12})/i);
+    const html = await lerTextoLimitado(r);
+    if (outro && outro[1].toUpperCase() !== catalogId) return { status: r.status, preco: null, nota: null, reviews_total: null, outro_catalogo: true };
+    ML_FUNIL.html_200++;
+    return { status: r.status, ...dadosJsonLdMl(html) };
+  } catch { return { status: "rede", preco: null, nota: null, reviews_total: null }; }
+}
+function caracteristicasCatalogoMl(j, titulo) {
+  const attrs = Array.isArray(j?.attributes)
+    ? j.attributes.map((x) => [x?.name, x?.value_name || x?.value].filter(Boolean).join(": "))
+      .filter((v) => v.length >= 8).slice(0, 6) : [];
+  return attrs.length ? attrs : [titulo].filter(Boolean);
+}
+// Validacao oficial sem rotas bloqueadas: /products/{catalogo} + HTML
+// canonico. Preco: HTML > buy_box/catalogo > postagem verificada.
+// Nota/reviews: HTML > campos literais do catalogo; ausente reprova.
+async function produtoCatalogoMl(catalogId, oferta = {}) {
+  try {
+    const id = String(catalogId || "").toUpperCase();
+    if (!/^MLB\d{8,12}$/.test(id)) return null;
+    const r = await mlFetch(`/products/${id}`).catch(() => null);
     if (!r?.ok) {
-      if (r?.status === 403 && op.contar403) ML_FUNIL.ml_403++;
-      if (r) { const je = await r.json().catch(() => null); ML_ITEM_ERR = erroCurto(je, r.status); ML_FUNIL.ml_item_err = ML_ITEM_ERR; console.warn(`[ml-products] ${catalogId} ml_auth_status=${ML_AUTH_STATUS || "sem_env"} ml_item_status=${r.status} ml_item_err=${ML_ITEM_ERR}`); }
+      if (r?.status === 403) ML_FUNIL.ml_403++;
+      ML_FUNIL.status_item = r ? `http_${r.status}` : "rede"; ML_FUNIL.status_item_erro++;
+      const je = r ? await r.json().catch(() => null) : null;
+      ML_ITEM_ERR = erroCurto(je, r?.status || "rede"); ML_FUNIL.ml_item_err = ML_ITEM_ERR;
+      console.warn(`[ml-catalogo] ${id} status=${r?.status || "rede"} erro=${ML_ITEM_ERR}`);
       return null;
     }
     const j = await r.json().catch(() => null);
-    if (!j) return null;
+    if (!j || typeof j !== "object") return null;
+    ML_FUNIL.cat_api_200++; ML_FUNIL.status_item_ok = ML_FUNIL.cat_api_200; ML_FUNIL.status_item = "ok";
     const vencedor = j.buy_box_winner && typeof j.buy_box_winner === "object" ? j.buy_box_winner : {};
     const idDe = (v) => { const m = String(v || "").match(/MLB-?(\d{8,12})/i); return m ? "MLB" + m[1] : null; };
-    let itemId = idDe(vencedor.item_id || vencedor.id);
-    let preco = vencedor.price != null ? Number(vencedor.price) : (j.price != null ? Number(j.price) : null);
-    let permalink = txt(vencedor.permalink || j.permalink || "");
-    let titulo = txt(j.name || j.title || vencedor.title || "");
-    let foto = j.pictures?.[0]?.secure_url || j.pictures?.[0]?.url || vencedor.thumbnail || j.thumbnail || null;
-    if (!itemId || preco == null || !permalink) {
-      const ri = await mlFetch(`/products/${catalogId}/items`).catch(() => null);
-      if (ri?.ok) {
-        const ji = await ri.json().catch(() => null);
-        const lista = Array.isArray(ji) ? ji : (Array.isArray(ji?.results) ? ji.results : (Array.isArray(ji?.items) ? ji.items : []));
-        const ativo = lista.find((it) => it && (!it.status || it.status === "active")
-          && (it.price != null) && idDe(it.item_id || it.id)) || null;
-        if (ativo) {
-          itemId = itemId || idDe(ativo.item_id || ativo.id);
-          if (preco == null) preco = Number(ativo.price);
-          permalink = permalink || txt(ativo.permalink || "");
-          titulo = titulo || txt(ativo.title || "");
-          foto = foto || ativo.thumbnail || ativo.pictures?.[0]?.secure_url || ativo.pictures?.[0]?.url || null;
-        }
-      } else if (ri) console.warn(`[ml-products-items] ${catalogId} HTTP ${ri.status}`);
-    }
-    if (!itemId) return null;
-    if (!permalink) permalink = `https://www.mercadolivre.com.br/p/${catalogId}`;
-    let item = itemMlDeDados({ fonte: "ml_telegram_catalogo_api", titulo, foto, preco,
-      permalink, item_id_ml: itemId, catalog_product_id: catalogId,
-      nota: j.rating_average ?? j.reviews?.rating_average ?? vencedor.rating_average ?? null,
-      reviews_total: j.total_reviews ?? j.reviews?.total ?? j.reviews_total ?? null,
-      vendidos: vencedor.sold_quantity ?? j.sold_quantity ?? null,
-      caracteristicas: Array.isArray(j.attributes)
-        ? j.attributes.map((x) => [x?.name, x?.value_name].filter(Boolean).join(": ")).filter((v) => v.length >= 8).slice(0, 6)
-        : [titulo].filter(Boolean) });
-    if (!op.soId) item = await reviewsMl(item);
+    const titulo = txt(j.name || j.title || vencedor.title || "");
+    const foto = fotoCatalogoMl(j.pictures) || fotoMl(vencedor.thumbnail || j.thumbnail || null);
+    const precoCatalogo = primeiroNumeroMl(vencedor.price, vencedor.sale_price, j.price, j.sale_price);
+    const notaCatalogo = primeiroNumeroMl(j.rating_average, j.reviews?.rating_average, j.rating?.average,
+      j.rating?.rating_average, vencedor.rating_average);
+    const reviewsCatalogo = primeiroNumeroMl(j.total_reviews, j.reviews_total, j.reviews?.total,
+      j.reviews?.paging?.total, j.rating?.count, j.rating?.total, j.review_count);
+    const html = await htmlCanonicoMl(id);
+    const precoTg = oferta?.preco_tg != null ? Number(oferta.preco_tg) : null;
+    const preco = html.preco ?? precoCatalogo ?? precoTg;
+    const precoFonte = html.preco != null ? "html_canonico" : (precoCatalogo != null ? "catalogo_api" : (precoTg != null ? "oferta_verificada" : null));
+    const nota = html.nota ?? notaCatalogo;
+    const reviews = html.reviews_total ?? reviewsCatalogo;
+    const provaFonte = (html.nota != null || html.reviews_total != null) ? "html_canonico"
+      : ((notaCatalogo != null || reviewsCatalogo != null) ? "catalogo_api" : null);
+    const origemValidacao = precoFonte === "oferta_verificada"
+      ? "catalogo_api+oferta_verificada"
+      : (precoFonte === "html_canonico" || provaFonte === "html_canonico" ? "catalogo_api+html_canonico" : "catalogo_api");
+    const produtoUrl = `https://www.mercadolivre.com.br/p/${id}`;
+    const item = itemMlDeDados({ fonte: "ml_telegram_catalogo_api", titulo, foto, preco,
+      permalink: produtoUrl, item_id_ml: idDe(vencedor.item_id || vencedor.id) || oferta?.item_id || id,
+      catalog_product_id: id, categoria_ml: txt(j.domain_id || j.category_id || vencedor.category_id),
+      origem_validacao: origemValidacao, preco_fonte: precoFonte, prova_fonte: provaFonte,
+      nota, reviews_total: reviews,
+      vendidos: primeiroNumeroMl(vencedor.sold_quantity, j.sold_quantity),
+      caracteristicas: caracteristicasCatalogoMl(j, titulo) });
+    item.link = `${produtoUrl}?matt_word=saic5767404`;
+    item.produto_url = produtoUrl;
+    ML_FUNIL.ml_ok++;
     return item;
   } catch { return null; }
 }
-async function itemMlApi(id) {
+const tokensTituloMl = (t) => new Set(String(t || "").toLowerCase().normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
+  .filter((x) => x.length > 2 && !["para", "com", "sem", "mercado", "livre", "oferta", "promocao"].includes(x)));
+function tituloCombinaMl(consulta, resultado) {
+  const a = tokensTituloMl(consulta), b = tokensTituloMl(resultado);
+  if (!a.size || !b.size) return false;
+  let comuns = 0; for (const x of a) if (b.has(x)) comuns++;
+  return comuns >= 2 && comuns / Math.min(a.size, b.size) >= 0.34;
+}
+// Anuncio comum sem /p/: busca o catalogo oficial pelo titulo limpo e
+// so aceita resultado com foto/id e titulo compativel (identidade).
+async function buscarCatalogoMl(tituloLimpo, oferta = {}) {
   try {
-    const numero = String(id || "").replace(/\D/g, "");
-    if (!numero) return null;
-    const r = await mlFetch(`/items/MLB${numero}`).catch(() => null);
-    ML_FUNIL.status_item = r ? (r.ok ? "ok" : `http_${r.status}`) : "rede";
-    if (r?.ok) ML_FUNIL.status_item_ok++; else ML_FUNIL.status_item_erro++;
-    if (r?.status === 403) ML_FUNIL.ml_403++;
-    if (!r || !r.ok) {
+    const titulo = txt(tituloLimpo);
+    if (!titulo || titulo.length < 8) return null;
+    const r = await mlFetch(`/products/search?status=active&site_id=MLB&q=${encodeURIComponent(titulo)}&limit=3`).catch(() => null);
+    if (!r?.ok) {
+      if (r?.status === 403) ML_FUNIL.ml_403++;
+      ML_FUNIL.status_item = r ? `http_${r.status}` : "rede"; ML_FUNIL.status_item_erro++;
       const je = r ? await r.json().catch(() => null) : null;
       ML_ITEM_ERR = erroCurto(je, r?.status || "rede"); ML_FUNIL.ml_item_err = ML_ITEM_ERR;
-      console.warn(`[ml-items] MLB${numero} ml_auth_status=${ML_AUTH_STATUS || "sem_env"} ml_item_status=${r?.status || "rede"} ml_item_err=${ML_ITEM_ERR}`);
-      // 404 ou ID curto de catalogo: tenta /products/{id} autenticado.
-      if (r?.status === 404 || numero.length <= 8) {
-        const cat = await produtoCatalogoMl("MLB" + numero, { contar403: r?.status !== 403 });
-        if (cat) { ML_FUNIL.ml_ok++; return cat; }
-      }
+      console.warn(`[ml-catalogo-busca] status=${r?.status || "rede"} erro=${ML_ITEM_ERR}`);
       return null;
     }
-    const x = await r.json().catch(() => null);
-    if (!x?.title || x.price == null || !x.permalink || (x.status && x.status !== "active")) {
-      const catalogo = txt(x?.catalog_product_id || "");
-      if (catalogo) {
-        const cat = await produtoCatalogoMl(catalogo);
-        if (cat) { ML_FUNIL.ml_ok++; return cat; }
-      }
-      return null;
-    }
-    let item = itemMlDeDados({ titulo: x.title,
-      foto: x.pictures?.[0]?.secure_url || x.pictures?.[0]?.url || x.thumbnail || null,
-      preco: Number(x.price), permalink: x.permalink, item_id_ml: "MLB" + numero,
-      catalog_product_id: txt(x.catalog_product_id), condicao_ml: x.condition || null,
-      vendidos: x.sold_quantity != null ? Number(x.sold_quantity) : null,
-      caracteristicas: Array.isArray(x.attributes)
-        ? x.attributes.map((a) => [a?.name, a?.value_name].filter(Boolean).join(": ")).filter((v) => v.length >= 8).slice(0, 6)
-        : [x.title] });
-    item = await reviewsMl(item);
-    ML_FUNIL.ml_ok++;
-    return item;
+    ML_FUNIL.cat_api_200++; ML_FUNIL.status_item_ok = ML_FUNIL.cat_api_200; ML_FUNIL.status_item = "ok";
+    const j = await r.json().catch(() => null);
+    const lista = Array.isArray(j?.results) ? j.results : (Array.isArray(j) ? j : []);
+    const escolhido = lista.find((x) => x && /^MLB\d{8,12}$/i.test(String(x.id || ""))
+      && Array.isArray(x.pictures) && x.pictures.length
+      && tituloCombinaMl(titulo, x.name || x.title || "")) || null;
+    if (!escolhido) { console.warn("[ml-catalogo-busca] sem resultado compativel com foto/id"); return null; }
+    return produtoCatalogoMl(String(escolhido.id).toUpperCase(), oferta);
   } catch { return null; }
 }
 const UA_NAVEGADOR = "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
 const ehHostMl = (h) => /(^|\.)mercadolivre\.com(\.br)?$/i.test(h)
   || /(^|\.)mercadolibre\.com(\.[a-z]{2})?$/i.test(h) || /(^|\.)meli\.la$/i.test(h);
-// IDs de um texto/HTML: catalogo /p/ separado; item por padroes fortes
-// (item_id, produto.../MLB-, shared_item/wid) e, por fim, MLB 9-12 digitos
-// mais frequente (pagina /social/ traz o item repetido; catalogo tem 8).
+// IDs de um texto/URL: catalogo /p/ separado; item por pdp_filters,
+// produto.../MLB-, item_id/shared_item/wid e MLB 9-12 mais frequente.
 function idsDeTexto(texto) {
   const t = dec(String(texto || ""));
   const itens = [], catalogos = [];
   const addI = (n) => { const id = "MLB" + n; if (!itens.includes(id)) itens.push(id); };
   for (const m of t.matchAll(/\/p\/(MLB\d{8,12})/gi)) { const c = m[1].toUpperCase(); if (!catalogos.includes(c)) catalogos.push(c); }
+  for (const m of t.matchAll(/pdp_filters=item_id%3A\(?(MLB-?\d{8,12})\)?/gi)) addI(m[1].replace(/\D/g, ""));
+  for (const m of t.matchAll(/pdp_filters=item_id:\(?(MLB-?\d{8,12})\)?/gi)) addI(m[1].replace(/\D/g, ""));
   for (const m of t.matchAll(/produto\.mercadolivre\.com\.br\/[^"'\s]*?MLB-?(\d{8,12})/gi)) addI(m[1]);
   for (const m of t.matchAll(/"item_id"\s*:\s*"?MLB-?(\d{8,12})/gi)) addI(m[1]);
   for (const m of t.matchAll(/[?&](?:shared_item|item_id|wid)=(?:MLB-?)?(\d{8,12})/gi)) addI(m[1]);
@@ -327,47 +374,97 @@ function idsDeTexto(texto) {
   }
   return { itens: itens.slice(0, 4), catalogos: catalogos.slice(0, 2) };
 }
-async function resolverCatalogo(catalogId) {
+const textoHtmlTelegram = (html) => dec(String(html || "")
+  .replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n")
+  .replace(/<[^>]+>/g, " ")).replace(/[ \t]+/g, " ")
+  .replace(/\n\s*\n+/g, "\n").trim();
+function precoTelegram(texto) {
+  const t = String(texto || "");
+  const valor = (s) => numeroMl(s);
+  const por = t.match(/\bpor\s+R\$\s*([\d.]+,\d{2})/i);
+  if (por) return valor(por[1]);
+  for (const m of t.matchAll(/R\$\s*([\d.]+,\d{2})/gi)) {
+    const antes = t.slice(Math.max(0, m.index - 24), m.index).toLowerCase();
+    if (/\d+\s*x\s*$/.test(antes) || /parcela/.test(antes)) continue;
+    const v = valor(m[1]);
+    if (v != null && v >= 5 && v <= 5000) return v;
+  }
+  return null;
+}
+function tituloTelegram(texto) {
+  const linhas = String(texto || "").split(/\n+/)
+    .map((x) => x.replace(/https?:\/\/\S+/gi, " ")
+      .replace(/R\$\s*[\d.]+,\d{2}/gi, " ")
+      .replace(/\b(cupom|codigo|frete gratis|mercado livre|promocao|oferta)\b.*$/i, " ")
+      .replace(/^[^\p{L}\p{N}]+/u, "").replace(/\s+/g, " ").trim())
+    .filter((x) => x.length >= 12 && x.length <= 160 && /[a-zà-ÿ]{3}/i.test(x));
+  return linhas.sort((a, b) => b.length - a.length)[0] || null;
+}
+function tituloSlugMl(url) {
   try {
-    const item = await produtoCatalogoMl(catalogId, { soId: true });
-    return item?.item_id_ml || null;
+    const u = new URL(String(url || ""));
+    const partes = u.pathname.split("/").map((x) => {
+      try { return decodeURIComponent(x); } catch { return x; }
+    }).filter(Boolean);
+    const slug = partes.find((x) => x.includes("-") && !/^(MLB-?\d+|social|sec|p)$/i.test(x)
+      && !/^MLB-?\d+/i.test(x)) || "";
+    const titulo = slug.replace(/-MLB-?\d+.*$/i, "").replace(/_JM$/i, "")
+      .replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+    return titulo.split(/\s+/).length >= 3 ? titulo : null;
   } catch { return null; }
 }
-// Captura por post (ultimos 30/canal via paginacao ?before=): link ML/meli.la
-// sempre; link de saida /ofertas/ /d/ /promocoes/ so em post que cita ML.
-function urlsMlTelegram(html) {
-  const bruto = dec(String(html || ""));
+// Captura enriquecida por post (ultimos 30/canal via ?before=): texto
+// .tgme_widget_message_text + preco/titulo + links ML/meli.la; saida
+// /ofertas/ /d/ /promocoes/ so em post que cita Mercado Livre/ML.
+function ofertasMlTelegram(html) {
+  const bruto = String(html || "");
   const posts = bruto.split(/tgme_widget_message_wrap/).slice(1);
   const blocos = posts.length ? posts.slice(-30) : [bruto];
   const achadas = [];
   for (const bloco of blocos) {
     try {
-      const textoPost = bloco.replace(/<[^>]+>/g, " ");
-      const citaMl = /mercado\s*livre/i.test(textoPost) || /\bML\b/.test(textoPost);
-      for (const m of bloco.matchAll(/href="(https?:\/\/[^"]+)"/gi)) {
-        try {
-          const u = new URL(m[1].replace(/[),.;]+$/g, ""));
-          if (ehHostMl(u.hostname)) achadas.push(u.toString());
-          else if (citaMl && /\/(ofertas|promocoes|d)\//i.test(u.pathname)) achadas.push(u.toString());
-        } catch { continue; }
+      const ini = bloco.indexOf("tgme_widget_message_text");
+      let trecho = bloco;
+      if (ini >= 0) {
+        const abertura = bloco.indexOf(">", ini);
+        const resto = abertura >= 0 ? bloco.slice(abertura + 1) : bloco.slice(ini);
+        const fim = resto.search(/tgme_widget_message_(footer|views|date|info)/i);
+        trecho = fim > 0 ? resto.slice(0, fim) : resto;
       }
-      for (const m of bloco.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) {
-        try { const u = new URL(m[0].replace(/[),.;]+$/g, "")); if (ehHostMl(u.hostname)) achadas.push(u.toString()); } catch { continue; }
+      const texto = textoHtmlTelegram(trecho);
+      const citaMl = /mercado\s*livre/i.test(texto) || /\bML\b/.test(texto);
+      const ofertaBase = { texto_post: texto.slice(0, 1200), preco_tg: precoTelegram(texto),
+        titulo_tg: tituloTelegram(texto) };
+      const urlsBloco = [];
+      for (const m of dec(bloco).matchAll(/href="(https?:\/\/[^"]+)"/gi)) urlsBloco.push(m[1]);
+      for (const m of dec(bloco).matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) urlsBloco.push(m[0]);
+      for (const bruta of urlsBloco) {
+        try {
+          const u = new URL(bruta.replace(/[),.;]+$/g, ""));
+          if (ehHostMl(u.hostname) || (citaMl && /\/(ofertas|promocoes|d)\//i.test(u.pathname)))
+            achadas.push({ ...ofertaBase, url: u.toString() });
+        } catch { continue; }
       }
     } catch { continue; }
   }
-  return [...new Set(achadas)];
+  const porUrl = new Map();
+  for (const o of achadas) {
+    const antiga = porUrl.get(o.url);
+    if (!antiga || (o.texto_post || "").length > (antiga.texto_post || "").length) porUrl.set(o.url, o);
+  }
+  return [...porUrl.values()];
 }
 const idsPostsTelegram = (html) => [...String(html || "").matchAll(/data-post="[^"/]+\/(\d+)"/g)].map((m) => Number(m[1]));
-// Cadeia manual ate 6 saltos: Location de cada hop e HTML 200 intermediario
-// (gatry/pelando/promobit, /sec/, /social/) sao varridos por item/catalogo.
-async function idMlDeUrl(urlOriginal, debug = false) {
-  let atual = String(urlOriginal || ""), final = atual, id = null;
+// Redirect manual ate 6 saltos lendo Location; HTML 200 intermediario
+// (/sec/, /social/, canais) e varrido por catalogo/item. Nao chama API.
+async function resolverOfertaMl(oferta, debug = false) {
+  let atual = String(oferta?.url || ""), final = atual, catalogId = null, itemId = null;
   try {
     for (let hop = 0; hop <= 6 && atual; hop++) {
       const direto = idsDeTexto(atual);
-      if (direto.itens.length) { id = direto.itens[0]; final = atual; break; }
-      if (direto.catalogos.length) { id = await resolverCatalogo(direto.catalogos[0]); final = atual; if (id) break; }
+      if (direto.catalogos.length || direto.itens.length) {
+        catalogId = direto.catalogos[0] || null; itemId = direto.itens[0] || null; final = atual; break;
+      }
       const r = await fetchT(atual, { method: "GET", redirect: "manual",
         headers: { "User-Agent": UA_NAVEGADOR, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
       if (!r) break;
@@ -379,26 +476,27 @@ async function idMlDeUrl(urlOriginal, debug = false) {
         continue;
       }
       if (r.ok) {
-        const html = await r.text().catch(() => "");
+        const html = await lerTextoLimitado(r);
         const achados = idsDeTexto(html);
-        if (achados.itens.length) id = achados.itens[0];
-        else if (achados.catalogos.length) id = await resolverCatalogo(achados.catalogos[0]);
+        catalogId = achados.catalogos[0] || null; itemId = achados.itens[0] || null;
         try { const uf = new URL(final);
           ML_FUNIL.resolucoes.push({ status: r.status, host: uf.hostname.slice(0, 60),
             caminho: uf.pathname.slice(0, 100), chaves_query: [...uf.searchParams.keys()].slice(0, 12).join(",").slice(0, 120),
-            tem_mlb: !!id });
+            tem_mlb: !!(catalogId || itemId) });
         } catch {}
       } else { try { await r.body?.cancel(); } catch {} }
       break;
     }
   } catch { /* item isolado */ }
-  if (debug) console.log(`[TG_DEBUG] ${String(urlOriginal).slice(0, 120)} -> ${String(final).slice(0, 160)} -> ${id || "sem_id"}`);
-  return id;
+  const resolvida = { ...oferta, url_final: final, catalog_id: catalogId, item_id: itemId,
+    titulo_busca: tituloSlugMl(final) || oferta?.titulo_tg || null };
+  if (debug) console.log(`[TG_DEBUG] ${String(oferta?.url || "").slice(0, 120)} -> ${String(final).slice(0, 160)} -> ${catalogId || itemId || "sem_id"}`);
+  return resolvida;
 }
 async function coletarMlListagem() {
   if (!(await tokenMl())) { ML_FUNIL.ml_oauth_erro = ML_OAUTH_ERRO; ML_FUNIL.ml_oauth_fonte = ML_OAUTH_FONTE; ML_FUNIL.erro = "ml_oauth_sem_token"; ML_FUNIL.status_busca = "sem_token"; ML_FUNIL.status_item = "sem_token"; return []; }
   ML_FUNIL.ml_oauth_erro = ML_OAUTH_ERRO; ML_FUNIL.ml_oauth_fonte = ML_OAUTH_FONTE;
-  let urls = [];
+  let ofertas = [];
   for (const canal of ML_CANAIS_TG) {
     try {
       let pagina = canal, postsVistos = 0, achadasCanal = [], statusCanal = null;
@@ -410,12 +508,14 @@ async function coletarMlListagem() {
         const html = await r.text().catch(() => "");
         const ids = idsPostsTelegram(html);
         postsVistos += ids.length;
-        achadasCanal.push(...urlsMlTelegram(html));
+        achadasCanal.push(...ofertasMlTelegram(html));
         if (!ids.length) break;
         pagina = `${canal}?before=${Math.min(...ids)}`;
         await pausa(400);
       }
-      achadasCanal = [...new Set(achadasCanal)];
+      const mapa = new Map();
+      for (const o of achadasCanal) if (!mapa.has(o.url)) mapa.set(o.url, o);
+      achadasCanal = [...mapa.values()];
       if (statusCanal !== 200) { ML_FUNIL.erros_busca++; ML_FUNIL.erro = `telegram_http_${statusCanal}`;
         ML_FUNIL.status_busca = `http_${statusCanal}`;
         ML_FUNIL.buscas.push({ termo: canal, status: statusCanal, encontrados: 0, urls_tg: 0 });
@@ -423,42 +523,51 @@ async function coletarMlListagem() {
       ML_FUNIL.status_busca = "ok";
       ML_FUNIL.buscas.push({ termo: canal, status: 200, encontrados: achadasCanal.length, urls_tg: achadasCanal.length });
       console.log(`[ml-telegram] canal=${canal} posts=${postsVistos} urls_ml=${achadasCanal.length}`);
-      urls.push(...achadasCanal);
+      ofertas.push(...achadasCanal);
     } catch (e) { ML_FUNIL.erros_busca++; console.warn(`[ml-telegram] canal=${canal}: ${e.message}`); }
     await pausa(400);
   }
-  urls = [...new Set(urls)].slice(0, 30);
-  ML_FUNIL.urls_tg = urls.length; ML_FUNIL.encontrados = urls.length;
-  if (!urls.length && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_urls_ml";
-  const ids = [];
-  for (const url of urls) {
-    try {
-      const id = await idMlDeUrl(url, ids.length < 4 && urls.indexOf(url) < 4);
-      if (id && !ids.includes(id)) ids.push(id);
-    } catch { continue; }
+  const mapaOfertas = new Map();
+  for (const o of ofertas) {
+    const antiga = mapaOfertas.get(o.url);
+    if (!antiga || (o.texto_post || "").length > (antiga.texto_post || "").length) mapaOfertas.set(o.url, o);
+  }
+  ofertas = [...mapaOfertas.values()].slice(0, 30);
+  ML_FUNIL.urls_tg = ofertas.length; ML_FUNIL.encontrados = ofertas.length;
+  if (!ofertas.length && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_urls_ml";
+  const resolvidas = [];
+  for (let i = 0; i < ofertas.length; i++) {
+    try { resolvidas.push(await resolverOfertaMl(ofertas[i], i < 4)); } catch { continue; }
     await pausa(400);
   }
-  ML_FUNIL.ids_mlb = ids.length;
-  if (urls.length && !ids.length && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_ids_mlb";
-  const out = [];
-  for (const id of ids) {
+  const idsUnicos = new Set(resolvidas.map((o) => o.catalog_id || o.item_id).filter(Boolean));
+  ML_FUNIL.ids_mlb = idsUnicos.size;
+  if (ofertas.length && !idsUnicos.size && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_ids_mlb";
+  const out = [], vistos = new Set();
+  for (const oferta of resolvidas) {
     try {
+      const chave = oferta.catalog_id || oferta.item_id
+        || String(oferta.titulo_busca || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (!chave || vistos.has(chave)) continue;
+      vistos.add(chave);
       ML_FUNIL.avaliados++;
-      const item = await itemMlApi(id);
+      const item = oferta.catalog_id
+        ? await produtoCatalogoMl(oferta.catalog_id, oferta)
+        : await buscarCatalogoMl(oferta.titulo_busca, oferta);
       if (item && preFiltro(item).ok) out.push(item);
-      else if (!item) { ML_FUNIL.descartados_sem_dados++; console.warn(`[ml] ${id} sem dados (items/reviews)`); }
+      else if (!item) { ML_FUNIL.descartados_sem_dados++; console.warn(`[ml] ${chave} sem catalogo oficial compativel`); }
       else {
         if (!(item.preco >= 79.9 && item.preco <= 149.9)) ML_FUNIL.descartados_preco++;
         else if (!(item.nota >= 4.7 && item.reviews_total >= 35)) ML_FUNIL.descartados_nota_reviews++;
         else if (!(Number(item.ganho_estimado) >= 8)) ML_FUNIL.descartados_ganho++;
         else ML_FUNIL.descartados_outros++;
-        console.warn(`[ml] ${id} reprovado ${preFiltro(item).motivos.join(",")}`);
+        console.warn(`[ml] ${item.catalog_product_id || chave} reprovado ${preFiltro(item).motivos.join(",")} origem=${item.origem_validacao || "?"}`);
       }
     } catch { continue; }
     if (out.length >= MAX) break;
     await pausa(400);
   }
-  console.log(`[ml] urls_tg=${urls.length} ids_mlb=${ids.length} aprovados=${out.length}`);
+  console.log(`[ml] urls_tg=${ofertas.length} ids_mlb=${idsUnicos.size} cat_api_200=${ML_FUNIL.cat_api_200} html_200=${ML_FUNIL.html_200} aprovados=${out.length}`);
   return out;
 }
 // ---- Shopee: max 1 GraphQL assinada ou fallback Worker sem Secrets ----
@@ -538,7 +647,14 @@ async function coletarShopee() {
 async function main() {
   if (DRY) {
     const mock = { loja: "mercadolivre", nome: "Pochete Perna Bolsos", foto: "https://http2.mlstatic.com/x.jpg", preco: 99.9, nota: 4.8, reviews_total: 120 };
+    const tg = ofertasMlTelegram('<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Organizador Giratorio Cozinha<br>De R$ 129,90 por R$ 89,90<br><a href="https://meli.la/abc">Mercado Livre</a></div></div>');
+    const ld = dadosJsonLdMl('<script type="application/ld+json">{"@type":"Product","offers":{"price":"99.90"},"aggregateRating":{"ratingValue":"4.8","reviewCount":"120"}}</script>');
+    const ids = idsDeTexto("https://www.mercadolivre.com.br/p/MLB12345678?pdp_filters=item_id:(MLB987654321)");
     console.log("[dry-run] preFiltro", preFiltro(mock));
+    console.log("[dry-run] telegram", tg.map((x) => ({ preco_tg: x.preco_tg, titulo_tg: x.titulo_tg, url: x.url })));
+    console.log("[dry-run] jsonld", ld, "ids", ids, "titulo_combina", tituloCombinaMl("organizador giratorio cozinha", "Organizador Giratorio para Cozinha"));
+    if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
+      || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321") throw new Error("dry-run v228 falhou");
     return;
   }
   await tokenGithub().catch(() => "");
@@ -566,12 +682,13 @@ async function main() {
   ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
   // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v227", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v228", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
     ML_FUNIL.aprovados_worker = Number(ji?.ml_funil?.aprovados_worker ?? ji?.aceitos_ml ?? 0) || 0;
   } catch {}
-  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | ids_mlb=${ML_FUNIL.ids_mlb} | ml_ok=${ML_FUNIL.ml_ok} | ml_403=${ML_FUNIL.ml_403} | shopee_ok=${ML_FUNIL.shopee_ok} | enviados=${ML_FUNIL.enviados}`);
+  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | cat_api_200=${ML_FUNIL.cat_api_200} | html_200=${ML_FUNIL.html_200} | ml_ok=${ML_FUNIL.ml_ok} | enviados=${ML_FUNIL.enviados}`);
+  console.log(`[FUNIL] ids_mlb=${ML_FUNIL.ids_mlb} | ml_403=${ML_FUNIL.ml_403} | shopee_ok=${ML_FUNIL.shopee_ok} | aprovados_worker=${ML_FUNIL.aprovados_worker}`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
