@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v228 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v229 (GitHub Actions, Node 20, sem dependências).
 // ML: posts dos canais públicos Telegram gatry/pelando/promobit com texto,
 // preço anunciado e link; redirect até catálogo/item, validação só pela
 // API oficial de catálogo + HTML canônico leve (JSON-LD/meta). Nunca chama
@@ -224,6 +224,15 @@ const primeiroNumeroMl = (...vals) => {
   for (const v of vals) { const n = numeroMl(v); if (n != null) return n; }
   return null;
 };
+// Preco ML: virgula = milhar brasileiro; sem virgula, Number direto.
+// Zero/NaN nunca vira preco: cai para a proxima fonte do fallback.
+const parsePrecoMl = (val) => {
+  if (val == null || val === "") return null;
+  if (typeof val === "object") return parsePrecoMl(val.amount ?? val.value ?? val.price ?? null);
+  const bruto = String(val).trim().replace(/^R\$\s*/i, "").replace(/\s/g, "");
+  const n = bruto.includes(",") ? Number(bruto.replace(/\./g, "").replace(",", ".")) : Number(bruto);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
 function fotoCatalogoMl(pictures) {
   const lista = Array.isArray(pictures) ? pictures : [];
   let melhor = null, melhorArea = -1;
@@ -254,7 +263,7 @@ function dadosJsonLdMl(html) {
     if (Array.isArray(v)) { v.forEach(visitar); return; }
     const ofertas = Array.isArray(v.offers) ? v.offers : (v.offers ? [v.offers] : []);
     for (const o of ofertas) {
-      if (out.preco == null) out.preco = primeiroNumeroMl(o?.price, o?.lowPrice, o?.priceSpecification?.price);
+      if (out.preco == null) out.preco = parsePrecoMl(o?.price ?? o?.lowPrice ?? o?.priceSpecification?.price);
     }
     const agg = v.aggregateRating || v.aggregate_rating || null;
     if (agg && typeof agg === "object") {
@@ -269,7 +278,7 @@ function dadosJsonLdMl(html) {
   if (out.preco == null) {
     const meta = String(html || "").match(/<meta[^>]+(?:property|name)=["']product:price:amount["'][^>]+content=["']([^"']+)["']/i)
       || String(html || "").match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']product:price:amount["']/i);
-    if (meta) out.preco = numeroMl(meta[1]);
+    if (meta) out.preco = parsePrecoMl(meta[1]);
   }
   return out;
 }
@@ -298,7 +307,8 @@ function caracteristicasCatalogoMl(j, titulo) {
   return attrs.length ? attrs : [titulo].filter(Boolean);
 }
 // Validacao oficial sem rotas bloqueadas: /products/{catalogo} + HTML
-// canonico. Preco: HTML > buy_box/catalogo > postagem verificada.
+// canonico. Preco: buy_box_winner.price ?? data.price ?? jsonLdPrice
+// (parsePrecoMl descarta 0/NaN) e, por ultimo, postagem verificada.
 // Nota/reviews: HTML > campos literais do catalogo; ausente reprova.
 async function produtoCatalogoMl(catalogId, oferta = {}) {
   try {
@@ -320,15 +330,18 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
     const idDe = (v) => { const m = String(v || "").match(/MLB-?(\d{8,12})/i); return m ? "MLB" + m[1] : null; };
     const titulo = txt(j.name || j.title || vencedor.title || "");
     const foto = fotoCatalogoMl(j.pictures) || fotoMl(vencedor.thumbnail || j.thumbnail || null);
-    const precoCatalogo = primeiroNumeroMl(vencedor.price, vencedor.sale_price, j.price, j.sale_price);
+    const precoBuyBox = parsePrecoMl(j.buy_box_winner?.price);
+    const precoData = parsePrecoMl(j.price);
     const notaCatalogo = primeiroNumeroMl(j.rating_average, j.reviews?.rating_average, j.rating?.average,
       j.rating?.rating_average, vencedor.rating_average);
     const reviewsCatalogo = primeiroNumeroMl(j.total_reviews, j.reviews_total, j.reviews?.total,
       j.reviews?.paging?.total, j.rating?.count, j.rating?.total, j.review_count);
     const html = await htmlCanonicoMl(id);
-    const precoTg = oferta?.preco_tg != null ? Number(oferta.preco_tg) : null;
-    const preco = html.preco ?? precoCatalogo ?? precoTg;
-    const precoFonte = html.preco != null ? "html_canonico" : (precoCatalogo != null ? "catalogo_api" : (precoTg != null ? "oferta_verificada" : null));
+    const jsonLdPrice = parsePrecoMl(html.preco);
+    const precoTg = parsePrecoMl(oferta?.preco_tg);
+    const preco = precoBuyBox ?? precoData ?? jsonLdPrice ?? precoTg;
+    const precoFonte = (precoBuyBox != null || precoData != null) ? "catalogo_api"
+      : (jsonLdPrice != null ? "html_canonico" : (precoTg != null ? "oferta_verificada" : null));
     const nota = html.nota ?? notaCatalogo;
     const reviews = html.reviews_total ?? reviewsCatalogo;
     const provaFonte = (html.nota != null || html.reviews_total != null) ? "html_canonico"
@@ -461,13 +474,13 @@ function tituloSlugMl(url) {
     return titulo.split(/\s+/).length >= 3 ? titulo : null;
   } catch { return null; }
 }
-// Captura enriquecida por post (ultimos 30/canal via ?before=): texto
+// Captura enriquecida por post (ultimos 50/canal via ?before=): texto
 // .tgme_widget_message_text + preco/titulo + links ML/meli.la; saida
 // /ofertas/ /d/ /promocoes/ so em post que cita Mercado Livre/ML.
-function ofertasMlTelegram(html) {
+function ofertasMlTelegram(html, limitePosts = 50) {
   const bruto = String(html || "");
   const posts = bruto.split(/tgme_widget_message_wrap/).slice(1);
-  const blocos = posts.length ? posts.slice(-30) : [bruto];
+  const blocos = posts.length ? posts.slice(-Math.max(0, limitePosts)) : [bruto];
   const achadas = [];
   for (const bloco of blocos) {
     try {
@@ -548,22 +561,23 @@ async function coletarMlListagem() {
   for (const canal of ML_CANAIS_TG) {
     try {
       let pagina = canal, postsVistos = 0, achadasCanal = [], statusCanal = null;
-      for (let p = 0; p < 3 && postsVistos < 30; p++) {
+      for (let p = 0; p < 4 && postsVistos < 50; p++) {
         const r = await fetchT(pagina, { headers: { "User-Agent": UA_NAVEGADOR,
           Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
         if (!r?.ok) { statusCanal = r?.status || "rede"; break; }
         statusCanal = r.status;
         const html = await r.text().catch(() => "");
         const ids = idsPostsTelegram(html);
-        postsVistos += ids.length;
-        achadasCanal.push(...ofertasMlTelegram(html));
+        const restantes = Math.max(0, 50 - postsVistos);
+        achadasCanal.push(...ofertasMlTelegram(html, restantes));
+        postsVistos += Math.min(ids.length, restantes);
         if (!ids.length) break;
         pagina = `${canal}?before=${Math.min(...ids)}`;
         await pausa(400);
       }
       const mapa = new Map();
       for (const o of achadasCanal) if (!mapa.has(o.url)) mapa.set(o.url, o);
-      achadasCanal = [...mapa.values()];
+      achadasCanal = [...mapa.values()].slice(0, 50);
       if (statusCanal !== 200) { ML_FUNIL.erros_busca++; ML_FUNIL.erro = `telegram_http_${statusCanal}`;
         ML_FUNIL.status_busca = `http_${statusCanal}`;
         ML_FUNIL.buscas.push({ termo: canal, status: statusCanal, encontrados: 0, urls_tg: 0 });
@@ -580,7 +594,7 @@ async function coletarMlListagem() {
     const antiga = mapaOfertas.get(o.url);
     if (!antiga || (o.texto_post || "").length > (antiga.texto_post || "").length) mapaOfertas.set(o.url, o);
   }
-  ofertas = [...mapaOfertas.values()].slice(0, 30);
+  ofertas = [...mapaOfertas.values()].slice(0, 150);
   ML_FUNIL.urls_tg = ofertas.length; ML_FUNIL.encontrados = ofertas.length;
   if (!ofertas.length && !ML_FUNIL.erro) ML_FUNIL.erro = "telegram_sem_urls_ml";
   const resolvidas = [];
@@ -605,7 +619,10 @@ async function coletarMlListagem() {
       if (item && preFiltro(item).ok) out.push(item);
       else if (!item) { ML_FUNIL.descartados_sem_dados++; console.warn(`[ml] ${chave} sem catalogo oficial compativel`); }
       else {
-        if (!(item.preco >= 79.9 && item.preco <= 149.9)) ML_FUNIL.descartados_preco++;
+        if (!(item.preco >= 79.9 && item.preco <= 149.9)) {
+          ML_FUNIL.descartados_preco++;
+          console.log(`[ML_PRECO_FORA] ${item.catalog_product_id || item.item_id_ml || chave} | preco_lido=${item.preco} | titulo=${String(item.titulo || item.nome || "").slice(0, 35)}`);
+        }
         else if (!(item.nota >= 4.7 && item.reviews_total >= 35)) ML_FUNIL.descartados_nota_reviews++;
         else if (!(Number(item.ganho_estimado) >= 8)) ML_FUNIL.descartados_ganho++;
         else ML_FUNIL.descartados_outros++;
@@ -700,9 +717,15 @@ async function main() {
     const ids = idsDeTexto("https://www.mercadolivre.com.br/p/MLB12345678?pdp_filters=item_id:(MLB987654321)");
     console.log("[dry-run] preFiltro", preFiltro(mock));
     console.log("[dry-run] telegram", tg.map((x) => ({ preco_tg: x.preco_tg, titulo_tg: x.titulo_tg, url: x.url })));
-    console.log("[dry-run] jsonld", ld, "ids", ids, "titulo_combina", tituloCombinaMl("organizador giratorio cozinha", "Organizador Giratorio para Cozinha"));
+    const janela = ofertasMlTelegram(Array.from({ length: 60 }, (_, i) =>
+      `<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Produto Teste Numero ${i} Mercado Livre<br><a href="https://meli.la/x${i}">link</a></div></div>`).join(""));
+    console.log("[dry-run] jsonld", ld, "ids", ids, "titulo_combina", tituloCombinaMl("organizador giratorio cozinha", "Organizador Giratorio para Cozinha"),
+      "precos", [parsePrecoMl("1.234,56"), parsePrecoMl("89,90"), parsePrecoMl("89.90"), parsePrecoMl(0), parsePrecoMl("abc")], "janela_tg", janela.length);
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
-      || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321") throw new Error("dry-run v228 falhou");
+      || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
+      || parsePrecoMl("1.234,56") !== 1234.56 || parsePrecoMl("89,90") !== 89.9
+      || parsePrecoMl("89.90") !== 89.9 || parsePrecoMl(0) !== null || parsePrecoMl("abc") !== null
+      || janela.length !== 50) throw new Error("dry-run v229 falhou");
     return;
   }
   await tokenGithub().catch(() => "");
@@ -730,7 +753,7 @@ async function main() {
   ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
   // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v228", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v229", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
