@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v223 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v224 (GitHub Actions, Node 20, sem dependências).
 // ML: links reais dos canais públicos Telegram gatry/pelando/promobit;
 // resolve /sec/ pelo redirect, catálogo /p/ via /products buy_box_winner,
 // depois /items + /reviews autenticados OAuth, sequencial. Sem busca ML,
-// sem Bing/DDG/scraping ML. Sem secrets: log claro, exit 0.
+// sem Bing/DDG/scraping ML. OAuth client_credentials dos Secrets; se
+// ausente/falhar, log ml_oauth_erro e fallback token curto do Worker
+// (credencial ja no servidor, sem pedir caca a chave). Exit 0 sempre.
 // Shopee: 1 GraphQL productOfferV2 listType2/sortType2/limit50/page rotativa via
 // Worker autenticado (credencial nunca vai ao GitHub); erro/disjuntor
 // desativa Shopee na rodada e ML preenche. Pré-filtro antes do POST.
@@ -15,6 +17,7 @@ let INGEST_TOKEN = String(process.env.INGEST_TOKEN || "");
 const ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
 const ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
 let ML_ACCESS_TOKEN = String(process.env.ML_ACCESS_TOKEN || "");
+let ML_TOKEN_CACHE = null, ML_TOKEN_PROMISE = null, ML_OAUTH_ERRO = null, ML_OAUTH_FONTE = null;
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
 const num = (v) => { if (v == null || v === "") return null; const n = Number(String(v).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
 const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
@@ -41,31 +44,62 @@ async function mlFetch(caminho, op = {}) {
   if (url.hostname !== "api.mercadolibre.com") throw new Error("mlFetch dominio recusado");
   const headers = { "User-Agent": "PapagaioStoreBot/1.0 (+https://papagaiostore.com.br)",
     Accept: "application/json",
-    ...(ML_ACCESS_TOKEN ? { Authorization: `Bearer ${ML_ACCESS_TOKEN}` } : {}),
+    ...((ML_TOKEN_CACHE || ML_ACCESS_TOKEN) ? { Authorization: `Bearer ${ML_TOKEN_CACHE || ML_ACCESS_TOKEN}` } : {}),
     ...(op.headers || {}) };
   return fetchT(url.toString(), { ...op, headers });
 }
-async function tokenMl() {
-  try {
-    if (ML_ACCESS_TOKEN) return true;
-    if (!ML_CLIENT_ID || !ML_CLIENT_SECRET || !ML_REFRESH_TOKEN) {
-      // Sem secrets no GitHub: token curto do Worker ja conectado ao ML,
-      // so com a autenticacao do coletor. Nenhum segredo no repositorio.
+// OAuth obrigatorio antes de /items: client_credentials com os Secrets
+// ML_CLIENT_ID/ML_CLIENT_SECRET, cacheado em memoria nesta execucao.
+// Ausencia/falha registra ml_oauth_erro=<motivo> e tenta o fallback ja
+// existente (token curto do Worker conectado ao ML); so aborta a etapa
+// ML se nenhum token vier. Nenhum segredo e impresso.
+async function getMlAccessToken() {
+  if (ML_TOKEN_CACHE) return ML_TOKEN_CACHE;
+  if (ML_TOKEN_PROMISE) return ML_TOKEN_PROMISE;
+  ML_TOKEN_PROMISE = (async () => {
+    try {
+      if (!ML_CLIENT_ID || !ML_CLIENT_SECRET) {
+        ML_OAUTH_ERRO = "sem_env_client_credentials";
+        console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
+      } else {
+        const anterior = ML_ACCESS_TOKEN; ML_ACCESS_TOKEN = ""; ML_TOKEN_CACHE = null;
+        const r = await mlFetch("/oauth/token", { method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+          body: new URLSearchParams({ grant_type: "client_credentials",
+            client_id: ML_CLIENT_ID, client_secret: ML_CLIENT_SECRET }) }).catch(() => null);
+        const j = r ? await r.json().catch(() => null) : null;
+        if (r?.ok && j?.access_token) {
+          ML_ACCESS_TOKEN = String(j.access_token); ML_TOKEN_CACHE = ML_ACCESS_TOKEN;
+          ML_OAUTH_ERRO = null; ML_OAUTH_FONTE = "client_credentials";
+          console.log("[ml-oauth] access_token client_credentials ok");
+          return ML_TOKEN_CACHE;
+        }
+        ML_ACCESS_TOKEN = anterior;
+        ML_OAUTH_ERRO = `http_${r?.status || "rede"}`;
+        console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
+      }
+      if (ML_ACCESS_TOKEN) { ML_TOKEN_CACHE = ML_ACCESS_TOKEN; ML_OAUTH_FONTE = "env_access_token"; return ML_TOKEN_CACHE; }
+      // Fallback sem caca a chave: Worker ja conectado entrega token curto
+      // so ao coletor autenticado. Motivo acima fica registrado no funil.
       const rw = await fetchT(`${WORKER_URL}/api/ml-token-coletor`, { headers: cab() }).catch(() => null);
       const jw = rw ? await rw.json().catch(() => null) : null;
-      if (rw?.ok && jw?.access_token) { ML_ACCESS_TOKEN = String(jw.access_token); console.log("[ml-oauth] access_token via Worker"); return true; }
-      console.warn("[ml-oauth] configure ML_CLIENT_ID / ML_CLIENT_SECRET / ML_REFRESH_TOKEN (ou ML_ACCESS_TOKEN) nos Secrets do GitHub; ML desativado nesta rodada.");
-      return false;
-    }
-    const r = await mlFetch("/oauth/token", { method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "refresh_token", client_id: ML_CLIENT_ID,
-        client_secret: ML_CLIENT_SECRET, refresh_token: ML_REFRESH_TOKEN }) }).catch(() => null);
-    const j = r ? await r.json().catch(() => null) : null;
-    if (!r?.ok || !j?.access_token) { console.warn(`[ml-oauth] renovação falhou HTTP ${r?.status || "rede"}`); return false; }
-    ML_ACCESS_TOKEN = String(j.access_token); console.log("[ml-oauth] access_token renovado"); return true;
-  } catch (e) { console.warn(`[ml-oauth] ${e.message}`); return false; }
+      if (rw?.ok && jw?.access_token) {
+        ML_ACCESS_TOKEN = String(jw.access_token); ML_TOKEN_CACHE = ML_ACCESS_TOKEN;
+        ML_OAUTH_FONTE = "worker_fallback";
+        console.log(`[ml-oauth] access_token via Worker (fallback; ml_oauth_erro=${ML_OAUTH_ERRO})`);
+        return ML_TOKEN_CACHE;
+      }
+      console.warn("[ml-oauth] sem token; etapa ML abortada nesta rodada, selo segue.");
+      return null;
+    } catch (e) {
+      ML_OAUTH_ERRO = ML_OAUTH_ERRO || "rede";
+      console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO} ${String(e?.message || e).slice(0, 80)}`);
+      return null;
+    } finally { ML_TOKEN_PROMISE = null; }
+  })();
+  return ML_TOKEN_PROMISE;
 }
+async function tokenMl() { return !!(await getMlAccessToken()); }
 
 // Pré-filtro duro (espelho de preFiltroColetor no Worker).
 function preFiltro(item) {
@@ -98,9 +132,10 @@ function dedupe(itens) {
 
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/gatry", "https://t.me/s/pelando", "https://t.me/s/promobit"];
-const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, status_item: null,
+const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
+  ml_oauth_erro: null, ml_oauth_fonte: null, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
-  descartados_ganho: 0, enviados_worker: 0, aprovados_worker: 0,
+  descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
   avaliados: 0, descartados_sem_dados: 0, descartados_outros: 0, erros_busca: 0, erro: null,
   status_busca: null, buscas: [], resolucoes: [] };
 async function reviewsMl(item) {
@@ -125,6 +160,71 @@ async function reviewsMl(item) {
     return atual;
   } catch { return item; }
 }
+const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
+function itemMlDeDados(d) {
+  const preco = d.preco != null ? Number(d.preco) : null;
+  const caracteristicas = Array.isArray(d.caracteristicas) && d.caracteristicas.length
+    ? d.caracteristicas : [d.titulo].filter(Boolean);
+  return { fonte: d.fonte || "ml_telegram_items_api", loja: "mercadolivre",
+    nome: d.titulo, titulo: d.titulo, foto: fotoMl(d.foto), preco,
+    nota: d.nota != null ? Number(d.nota) : null,
+    reviews_total: d.reviews_total != null ? Number(d.reviews_total) : null,
+    vendidos: d.vendidos != null ? Number(d.vendidos) : null,
+    ganho_estimado: preco != null && Number.isFinite(preco) ? Math.round(preco * 0.12 * 100) / 100 : null,
+    link: d.permalink, produto_url: String(d.permalink || "").split("?")[0],
+    item_id_ml: d.item_id_ml, catalog_product_id: txt(d.catalog_product_id),
+    condicao_ml: d.condicao_ml || null, caracteristicas_reais: caracteristicas };
+}
+// Fallback de catalogo: /products/{id} (name, pictures[0], buy_box_winner)
+// e, sem vencedor completo, /products/{id}/items (primeiro ativo c/ preco).
+// Reviews pelo item vencedor e/ou catalogo, sempre Bearer via mlFetch.
+async function produtoCatalogoMl(catalogId, op = {}) {
+  try {
+    const r = await mlFetch(`/products/${catalogId}`).catch(() => null);
+    if (!r?.ok) {
+      if (r?.status === 403 && op.contar403) ML_FUNIL.ml_403++;
+      if (r) console.warn(`[ml-products] ${catalogId} HTTP ${r.status}`);
+      return null;
+    }
+    const j = await r.json().catch(() => null);
+    if (!j) return null;
+    const vencedor = j.buy_box_winner && typeof j.buy_box_winner === "object" ? j.buy_box_winner : {};
+    const idDe = (v) => { const m = String(v || "").match(/MLB-?(\d{8,12})/i); return m ? "MLB" + m[1] : null; };
+    let itemId = idDe(vencedor.item_id || vencedor.id);
+    let preco = vencedor.price != null ? Number(vencedor.price) : (j.price != null ? Number(j.price) : null);
+    let permalink = txt(vencedor.permalink || j.permalink || "");
+    let titulo = txt(j.name || j.title || vencedor.title || "");
+    let foto = j.pictures?.[0]?.secure_url || j.pictures?.[0]?.url || vencedor.thumbnail || j.thumbnail || null;
+    if (!itemId || preco == null || !permalink) {
+      const ri = await mlFetch(`/products/${catalogId}/items`).catch(() => null);
+      if (ri?.ok) {
+        const ji = await ri.json().catch(() => null);
+        const lista = Array.isArray(ji) ? ji : (Array.isArray(ji?.results) ? ji.results : (Array.isArray(ji?.items) ? ji.items : []));
+        const ativo = lista.find((it) => it && (!it.status || it.status === "active")
+          && (it.price != null) && idDe(it.item_id || it.id)) || null;
+        if (ativo) {
+          itemId = itemId || idDe(ativo.item_id || ativo.id);
+          if (preco == null) preco = Number(ativo.price);
+          permalink = permalink || txt(ativo.permalink || "");
+          titulo = titulo || txt(ativo.title || "");
+          foto = foto || ativo.thumbnail || ativo.pictures?.[0]?.secure_url || ativo.pictures?.[0]?.url || null;
+        }
+      } else if (ri) console.warn(`[ml-products-items] ${catalogId} HTTP ${ri.status}`);
+    }
+    if (!itemId) return null;
+    if (!permalink) permalink = `https://www.mercadolivre.com.br/p/${catalogId}`;
+    let item = itemMlDeDados({ fonte: "ml_telegram_catalogo_api", titulo, foto, preco,
+      permalink, item_id_ml: itemId, catalog_product_id: catalogId,
+      nota: j.rating_average ?? j.reviews?.rating_average ?? vencedor.rating_average ?? null,
+      reviews_total: j.total_reviews ?? j.reviews?.total ?? j.reviews_total ?? null,
+      vendidos: vencedor.sold_quantity ?? j.sold_quantity ?? null,
+      caracteristicas: Array.isArray(j.attributes)
+        ? j.attributes.map((x) => [x?.name, x?.value_name].filter(Boolean).join(": ")).filter((v) => v.length >= 8).slice(0, 6)
+        : [titulo].filter(Boolean) });
+    if (!op.soId) item = await reviewsMl(item);
+    return item;
+  } catch { return null; }
+}
 async function itemMlApi(id) {
   try {
     const numero = String(id || "").replace(/\D/g, "");
@@ -132,25 +232,35 @@ async function itemMlApi(id) {
     const r = await mlFetch(`/items/MLB${numero}`).catch(() => null);
     ML_FUNIL.status_item = r ? (r.ok ? "ok" : `http_${r.status}`) : "rede";
     if (r?.ok) ML_FUNIL.status_item_ok++; else ML_FUNIL.status_item_erro++;
+    if (r?.status === 403) ML_FUNIL.ml_403++;
     if (!r || !r.ok) {
       if (r) console.warn(`[ml-items] MLB${numero} HTTP ${r.status}`);
+      // 404 ou ID curto de catalogo: tenta /products/{id} autenticado.
+      if (r?.status === 404 || numero.length <= 8) {
+        const cat = await produtoCatalogoMl("MLB" + numero, { contar403: r?.status !== 403 });
+        if (cat) { ML_FUNIL.ml_ok++; return cat; }
+      }
       return null;
     }
     const x = await r.json().catch(() => null);
-    if (!x?.title || x.price == null || !x.permalink || (x.status && x.status !== "active")) return null;
-    const fotoBruta = txt(x.pictures?.[0]?.secure_url || x.pictures?.[0]?.url || x.thumbnail || "");
-    let item = { fonte: "ml_telegram_items_api", loja: "mercadolivre", nome: x.title, titulo: x.title,
-      foto: fotoBruta ? fotoBruta.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null,
-      preco: Number(x.price), nota: null, reviews_total: null,
+    if (!x?.title || x.price == null || !x.permalink || (x.status && x.status !== "active")) {
+      const catalogo = txt(x?.catalog_product_id || "");
+      if (catalogo) {
+        const cat = await produtoCatalogoMl(catalogo);
+        if (cat) { ML_FUNIL.ml_ok++; return cat; }
+      }
+      return null;
+    }
+    let item = itemMlDeDados({ titulo: x.title,
+      foto: x.pictures?.[0]?.secure_url || x.pictures?.[0]?.url || x.thumbnail || null,
+      preco: Number(x.price), permalink: x.permalink, item_id_ml: "MLB" + numero,
+      catalog_product_id: txt(x.catalog_product_id), condicao_ml: x.condition || null,
       vendidos: x.sold_quantity != null ? Number(x.sold_quantity) : null,
-      ganho_estimado: Math.round(Number(x.price) * 0.12 * 100) / 100,
-      link: x.permalink, produto_url: String(x.permalink).split("?")[0],
-      item_id_ml: "MLB" + numero, catalog_product_id: txt(x.catalog_product_id), condicao_ml: x.condition || null,
-      caracteristicas_reais: Array.isArray(x.attributes)
+      caracteristicas: Array.isArray(x.attributes)
         ? x.attributes.map((a) => [a?.name, a?.value_name].filter(Boolean).join(": ")).filter((v) => v.length >= 8).slice(0, 6)
-        : [x.title] };
-    if (!item.caracteristicas_reais.length) item.caracteristicas_reais = [x.title];
+        : [x.title] });
     item = await reviewsMl(item);
+    ML_FUNIL.ml_ok++;
     return item;
   } catch { return null; }
 }
@@ -177,18 +287,8 @@ function idsDeTexto(texto) {
 }
 async function resolverCatalogo(catalogId) {
   try {
-    const r = await mlFetch(`/products/${catalogId}`).catch(() => null);
-    if (!r?.ok) { if (r) console.warn(`[ml-products] ${catalogId} HTTP ${r.status}`); return null; }
-    const j = await r.json().catch(() => null);
-    const vencedor = txt(j?.buy_box_winner?.item_id || j?.buy_box_winner?.id || "");
-    const m = vencedor && vencedor.match(/MLB-?(\d{8,12})/i);
-    if (m) return "MLB" + m[1];
-    // Sem buy_box: primeiro item ativo do catalogo, se a API listar.
-    for (const it of Array.isArray(j?.items) ? j.items : []) {
-      const mm = String(it?.item_id || it?.id || "").match(/MLB-?(\d{8,12})/i);
-      if (mm && (!it.status || it.status === "active")) return "MLB" + mm[1];
-    }
-    return null;
+    const item = await produtoCatalogoMl(catalogId, { soId: true });
+    return item?.item_id_ml || null;
   } catch { return null; }
 }
 // Captura por post (ultimos 30/canal via paginacao ?before=): link ML/meli.la
@@ -254,7 +354,8 @@ async function idMlDeUrl(urlOriginal, debug = false) {
   return id;
 }
 async function coletarMlListagem() {
-  if (!(await tokenMl())) { ML_FUNIL.erro = "ml_oauth_sem_token"; ML_FUNIL.status_busca = "sem_token"; ML_FUNIL.status_item = "sem_token"; return []; }
+  if (!(await tokenMl())) { ML_FUNIL.ml_oauth_erro = ML_OAUTH_ERRO; ML_FUNIL.ml_oauth_fonte = ML_OAUTH_FONTE; ML_FUNIL.erro = "ml_oauth_sem_token"; ML_FUNIL.status_busca = "sem_token"; ML_FUNIL.status_item = "sem_token"; return []; }
+  ML_FUNIL.ml_oauth_erro = ML_OAUTH_ERRO; ML_FUNIL.ml_oauth_fonte = ML_OAUTH_FONTE;
   let urls = [];
   for (const canal of ML_CANAIS_TG) {
     try {
@@ -358,14 +459,15 @@ async function main() {
   }
   console.log(`[coleta] shopee=${a.length} ml=${b.length} enviando=${finais.length}`);
   ML_FUNIL.enviados_worker = finais.filter((i) => i.loja === "mercadolivre").length;
+  ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
   // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v223", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v224", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
     ML_FUNIL.aprovados_worker = Number(ji?.ml_funil?.aprovados_worker ?? ji?.aceitos_ml ?? 0) || 0;
   } catch {}
-  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | ids_mlb=${ML_FUNIL.ids_mlb} | descartados_preco=${ML_FUNIL.descartados_preco} | descartados_nota_reviews=${ML_FUNIL.descartados_nota_reviews} | descartados_ganho=${ML_FUNIL.descartados_ganho} | enviados_worker=${ML_FUNIL.enviados_worker} | aprovados_worker=${ML_FUNIL.aprovados_worker}`);
+  console.log(`[ML FUNIL] urls_tg=${ML_FUNIL.urls_tg} | ids_mlb=${ML_FUNIL.ids_mlb} | ml_ok=${ML_FUNIL.ml_ok} | ml_403=${ML_FUNIL.ml_403} | enviados=${ML_FUNIL.enviados}`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
