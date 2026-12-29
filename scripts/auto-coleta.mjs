@@ -48,8 +48,8 @@ async function mlFetch(caminho, op = {}) {
     ...(op.headers || {}) };
   return fetchT(url.toString(), { ...op, headers });
 }
-// OAuth obrigatorio antes de /items: client_credentials com os Secrets
-// ML_CLIENT_ID/ML_CLIENT_SECRET, cacheado em memoria nesta execucao.
+// OAuth obrigatorio antes de /items: refresh_token primeiro (se houver),
+// senao client_credentials, com Secrets ML_*, cacheado em memoria.
 // Ausencia/falha registra ml_oauth_erro=<motivo> e tenta o fallback ja
 // existente (token curto do Worker conectado ao ML); so aborta a etapa
 // ML se nenhum token vier. Nenhum segredo e impresso.
@@ -58,24 +58,31 @@ async function getMlAccessToken() {
   if (ML_TOKEN_PROMISE) return ML_TOKEN_PROMISE;
   ML_TOKEN_PROMISE = (async () => {
     try {
-      if (!ML_CLIENT_ID || !ML_CLIENT_SECRET) {
+      const grants = [];
+      if (ML_CLIENT_ID && ML_CLIENT_SECRET && ML_REFRESH_TOKEN)
+        grants.push({ tipo: "refresh_token", corpo: { grant_type: "refresh_token",
+          client_id: ML_CLIENT_ID, client_secret: ML_CLIENT_SECRET, refresh_token: ML_REFRESH_TOKEN } });
+      if (ML_CLIENT_ID && ML_CLIENT_SECRET)
+        grants.push({ tipo: "client_credentials", corpo: { grant_type: "client_credentials",
+          client_id: ML_CLIENT_ID, client_secret: ML_CLIENT_SECRET } });
+      if (!grants.length) {
         ML_OAUTH_ERRO = "sem_env_client_credentials";
         console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
-      } else {
+      }
+      for (const grant of grants) {
         const anterior = ML_ACCESS_TOKEN; ML_ACCESS_TOKEN = ""; ML_TOKEN_CACHE = null;
         const r = await mlFetch("/oauth/token", { method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-          body: new URLSearchParams({ grant_type: "client_credentials",
-            client_id: ML_CLIENT_ID, client_secret: ML_CLIENT_SECRET }) }).catch(() => null);
+          body: new URLSearchParams(grant.corpo) }).catch(() => null);
         const j = r ? await r.json().catch(() => null) : null;
         if (r?.ok && j?.access_token) {
           ML_ACCESS_TOKEN = String(j.access_token); ML_TOKEN_CACHE = ML_ACCESS_TOKEN;
-          ML_OAUTH_ERRO = null; ML_OAUTH_FONTE = "client_credentials";
-          console.log("[ml-oauth] access_token client_credentials ok");
+          ML_OAUTH_ERRO = null; ML_OAUTH_FONTE = grant.tipo;
+          console.log(`[ml-oauth] access_token ${grant.tipo} ok`);
           return ML_TOKEN_CACHE;
         }
         ML_ACCESS_TOKEN = anterior;
-        ML_OAUTH_ERRO = `http_${r?.status || "rede"}`;
+        ML_OAUTH_ERRO = `${grant.tipo}_http_${r?.status || "rede"}`;
         console.warn(`[ml-oauth] ml_oauth_erro=${ML_OAUTH_ERRO}`);
       }
       if (ML_ACCESS_TOKEN) { ML_TOKEN_CACHE = ML_ACCESS_TOKEN; ML_OAUTH_FONTE = "env_access_token"; return ML_TOKEN_CACHE; }
