@@ -253,7 +253,8 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
   candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0,
-  yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0 };
+  yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
+  ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
 function itemMlDeDados(d) {
   const preco = d.preco != null ? Number(d.preco) : null;
@@ -424,6 +425,30 @@ function caracteristicasCatalogoMl(j, titulo) {
 // canonico. Preco: buy_box_winner.price ?? data.price ?? jsonLdPrice
 // (parsePrecoMl descarta 0/NaN) e, por ultimo, postagem verificada.
 // Nota/reviews: HTML > campos literais do catalogo; ausente reprova.
+// v265 engenheiro: endpoint oficial de reviews do catalogo ML.
+// So preenche nota/reviews ausentes; teto 10/rodada, disjuntor da
+// rodada em 403/429, sem inventar prova. Calibracao Joao intacta.
+let ML_REVIEWS_TENTADOS = 0, ML_REVIEWS_BREAKER = false;
+async function reviewsProdutoMl(catalogId) {
+  const vazio = { nota: null, reviews_total: null };
+  if (ML_REVIEWS_BREAKER || ML_REVIEWS_TENTADOS >= 10 || ML_CONSULTAS >= 20) return vazio;
+  ML_REVIEWS_TENTADOS++; ML_FUNIL.ml_reviews_tentados = ML_REVIEWS_TENTADOS;
+  ML_CONSULTAS++; ML_FUNIL.ml_consultados = ML_CONSULTAS;
+  const r = await mlFetch(`/reviews/product/${catalogId}`).catch(() => null);
+  ML_FUNIL.ml_reviews_status = r ? r.status : "rede";
+  if (!r?.ok) {
+    if (r?.status === 403 || r?.status === 429) { ML_REVIEWS_BREAKER = true; ML_FUNIL.ml_reviews_bloqueado++; if (r.status === 403) ML_FUNIL.ml_403++; }
+    console.log(`[ml-reviews] ${catalogId} status=${r?.status || "rede"} breaker=${ML_REVIEWS_BREAKER ? 1 : 0}`);
+    return vazio;
+  }
+  const j = await r.json().catch(() => null);
+  const nota = primeiroNumeroMl(j?.rating_average, j?.rating?.average, j?.average, j?.reviews?.rating_average);
+  const reviews = primeiroNumeroMl(j?.total, j?.paging?.total, j?.total_reviews, j?.reviews_total, j?.rating?.total, j?.rating?.count);
+  ML_FUNIL.ml_reviews_ok++;
+  if (nota != null && reviews != null) ML_FUNIL.ml_reviews_com_prova++;
+  console.log(`[ml-reviews] ${catalogId} status=200 nota=${nota ?? "null"} reviews=${reviews ?? "null"}`);
+  return { nota, reviews_total: reviews };
+}
 async function produtoCatalogoMl(catalogId, oferta = {}) {
   try {
     const id = String(catalogId || "").toUpperCase();
@@ -456,12 +481,16 @@ async function produtoCatalogoMl(catalogId, oferta = {}) {
     // v263: HTML do runner so se faltar preco/nota/reviews no catalogo,
     // preenchendo so o nulo (catalogo nao e sobrescrito pela pagina).
     const precoCatalogo = precoBuyBox ?? precoData;
-    const precisaHtml = precoCatalogo == null || notaCatalogo == null || reviewsCatalogo == null;
+    const reviewsApi = (notaCatalogo == null || reviewsCatalogo == null)
+      ? await reviewsProdutoMl(id) : { nota: null, reviews_total: null };
+    const notaBase = notaCatalogo ?? reviewsApi.nota;
+    const reviewsBase = reviewsCatalogo ?? reviewsApi.reviews_total;
+    const precisaHtml = precoCatalogo == null || notaBase == null || reviewsBase == null;
     const htmlBruto = precisaHtml ? await htmlCanonicoMl(id)
       : { status: "sem_necessidade", preco: null, nota: null, reviews_total: null };
     const html = { preco: parsePrecoMl(htmlBruto.preco), nota: htmlBruto.nota, reviews_total: htmlBruto.reviews_total };
     const mescla = mesclarProvaMl(
-      { preco: precoCatalogo, nota: notaCatalogo, reviews_total: reviewsCatalogo },
+      { preco: precoCatalogo, nota: notaBase, reviews_total: reviewsBase },
       html, parsePrecoMl(oferta?.preco_tg));
     const preco = mescla.preco, nota = mescla.nota, reviews = mescla.reviews_total;
     const precoFonte = mescla.preco_fonte, provaFonte = mescla.prova_fonte;
