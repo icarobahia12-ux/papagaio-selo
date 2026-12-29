@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v225 (GitHub Actions, Node 20, sem dependências).
+// Coletor Papagaio Store v227 (GitHub Actions, Node 20, sem dependências).
 // ML: links reais dos canais públicos Telegram gatry/pelando/promobit;
 // resolve /sec/ pelo redirect, catálogo /p/ via /products buy_box_winner,
 // depois /items + /reviews autenticados OAuth, sequencial. Sem busca ML,
@@ -16,15 +16,19 @@ const TIMEOUT_MS = 8000, META = 50, MAX = 15;
 const DRY = process.argv.includes("--dry-run");
 const WORKER_URL = String(process.env.WORKER_URL || "https://papagaio-store-api.icarobahia12.workers.dev").replace(/\/+$/, "");
 let INGEST_TOKEN = String(process.env.INGEST_TOKEN || "");
-const ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
-const ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
-const SHOPEE_APP_ID = String(process.env.SHOPEE_APP_ID || "");
-const SHOPEE_SECRET = String(process.env.SHOPEE_SECRET || process.env.SHOPEE_APP_SECRET || "");
-const SHOPEE_APP_SECRET = SHOPEE_SECRET;
+let ML_CLIENT_ID = String(process.env.ML_CLIENT_ID || ""), ML_CLIENT_SECRET = String(process.env.ML_CLIENT_SECRET || "");
+let ML_REFRESH_TOKEN = String(process.env.ML_REFRESH_TOKEN || "");
+let SHOPEE_APP_ID = String(process.env.SHOPEE_APP_ID || "");
+let SHOPEE_SECRET = String(process.env.SHOPEE_SECRET || process.env.SHOPEE_APP_SECRET || "");
+let SHOPEE_APP_SECRET = SHOPEE_SECRET;
 let ML_ACCESS_TOKEN = String(process.env.ML_ACCESS_TOKEN || "");
 let ML_TOKEN_CACHE = null, ML_TOKEN_PROMISE = null, ML_OAUTH_ERRO = null, ML_OAUTH_FONTE = null;
 let ML_AUTH_STATUS = null, ML_ITEM_ERR = null, SHOPEE_ERR = null;
-console.log(`env_check: ml_id=${!!process.env.ML_CLIENT_ID} ml_sec=${!!process.env.ML_CLIENT_SECRET} ml_ref=${!!process.env.ML_REFRESH_TOKEN} sh_id=${!!process.env.SHOPEE_APP_ID} sh_sec=${!!process.env.SHOPEE_SECRET}`);
+const ENV_CHECK = { ml_id: !!process.env.ML_CLIENT_ID, ml_sec: !!process.env.ML_CLIENT_SECRET, ml_ref: !!process.env.ML_REFRESH_TOKEN, sh_id: !!process.env.SHOPEE_APP_ID, sh_sec: !!process.env.SHOPEE_SECRET };
+console.log(`env_check: ml_id=${ENV_CHECK.ml_id} ml_sec=${ENV_CHECK.ml_sec} ml_ref=${ENV_CHECK.ml_ref} sh_id=${ENV_CHECK.sh_id} sh_sec=${ENV_CHECK.sh_sec}`);
+const atualizarEnvCheck = () => { ENV_CHECK.ml_id = !!ML_CLIENT_ID; ENV_CHECK.ml_sec = !!ML_CLIENT_SECRET;
+  ENV_CHECK.ml_ref = !!ML_REFRESH_TOKEN; ENV_CHECK.sh_id = !!SHOPEE_APP_ID;
+  ENV_CHECK.sh_sec = !!(SHOPEE_SECRET || SHOPEE_APP_SECRET); return ENV_CHECK; };
 const txt = (v) => { const s = String(v == null ? "" : v).trim(); return s || null; };
 const num = (v) => { if (v == null || v === "") return null; const n = Number(String(v).replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : null; };
 const dec = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
@@ -44,6 +48,26 @@ async function tokenGithub() {
   return INGEST_TOKEN;
 }
 const cab = (extra = {}) => ({ Authorization: `Bearer ${INGEST_TOKEN}`, ...extra });
+// v227: se env do runner vazio, busca config no Worker com o mesmo token
+// do coletor (selo/ingest/OIDC). Valores nunca logados; so booleanos.
+async function carregarCredenciaisWorker() {
+  atualizarEnvCheck();
+  if (ENV_CHECK.ml_id && ENV_CHECK.ml_sec && ENV_CHECK.ml_ref && ENV_CHECK.sh_id && ENV_CHECK.sh_sec) return;
+  if (!INGEST_TOKEN || DRY) return;
+  try {
+    const r = await fetchT(`${WORKER_URL}/api/coletor/credenciais`, { headers: cab() });
+    const j = r.ok ? await r.json().catch(() => null) : null;
+    const c = (j && j.credenciais) || {};
+    if (!ML_CLIENT_ID && c.ml_client_id) ML_CLIENT_ID = String(c.ml_client_id);
+    if (!ML_CLIENT_SECRET && c.ml_client_secret) ML_CLIENT_SECRET = String(c.ml_client_secret);
+    if (!ML_REFRESH_TOKEN && c.ml_refresh_token) ML_REFRESH_TOKEN = String(c.ml_refresh_token);
+    if (!SHOPEE_APP_ID && c.shopee_app_id) SHOPEE_APP_ID = String(c.shopee_app_id);
+    if (!SHOPEE_SECRET && c.shopee_secret) SHOPEE_SECRET = String(c.shopee_secret);
+    if (!SHOPEE_APP_SECRET && SHOPEE_SECRET) SHOPEE_APP_SECRET = SHOPEE_SECRET;
+    atualizarEnvCheck();
+    console.log(`env_check_worker: ml_id=${ENV_CHECK.ml_id} ml_sec=${ENV_CHECK.ml_sec} ml_ref=${ENV_CHECK.ml_ref} sh_id=${ENV_CHECK.sh_id} sh_sec=${ENV_CHECK.sh_sec} status=${r.status}`);
+  } catch (e) { console.warn(`[credenciais] worker_config_erro=${String(e?.message || e).slice(0, 60)}`); }
+}
 // mlFetch unico: TODA chamada a API ML passa aqui. Dominio travado em
 // api.mercadolibre.com, Bearer com token renovado repassado, UA proprio.
 // Sem scraping, sem pagina de login, sem fallback HTML.
@@ -148,7 +172,7 @@ function dedupe(itens) {
 
 // ---- ML: descoberta Telegram público + API oficial autenticada ----
 const ML_CANAIS_TG = ["https://t.me/s/gatry", "https://t.me/s/pelando", "https://t.me/s/promobit"];
-const ML_FUNIL = { encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
+const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0, ml_ok: 0, ml_403: 0,
   ml_oauth_erro: null, ml_oauth_fonte: null, ml_auth_status: null, ml_item_err: null, shopee_err: null, shopee_ok: 0, shopee_limite: 0, status_item: null,
   status_item_ok: 0, status_item_erro: 0, descartados_preco: 0, descartados_nota_reviews: 0,
   descartados_ganho: 0, enviados: 0, enviados_worker: 0, aprovados_worker: 0,
@@ -519,6 +543,7 @@ async function main() {
   }
   await tokenGithub().catch(() => "");
   if (!INGEST_TOKEN) { console.error("[coleta] sem autenticação; saindo sem quebrar selo."); return; }
+  await carregarCredenciaisWorker();
   try {
     const r = await fetchT(`${WORKER_URL}/api/status-standby`, { headers: cab() });
     const j = r.ok ? await r.json().catch(() => null) : null;
@@ -541,7 +566,7 @@ async function main() {
   ML_FUNIL.enviados = ML_FUNIL.enviados_worker;
   // v220: POST sempre (mesmo 0 itens) p/ gravar [ML FUNIL] no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ origem: "coletor-github-v225", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
+    body: JSON.stringify({ origem: "coletor-github-v227", coletado_em: new Date().toISOString(), itens: finais, ml_funil: ML_FUNIL }) });
   const corpoIngest = await r.text().catch(() => "");
   console.log(`[ingest] HTTP ${r.status} ${corpoIngest.slice(0, 300)}`);
   try { const ji = JSON.parse(corpoIngest);
