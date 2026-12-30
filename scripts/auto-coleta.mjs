@@ -216,7 +216,7 @@ const SHOPEE_KEYWORDS = ["organizador", "pochete de perna", "garrafa térmica",
   "umidificador", "organizador viagem", "mini processador",
   "suporte organizador", "escova elétrica limpeza", "colete peitoral"];
 const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {}, TG_SHP_DESCARTADOS = {};
-const contarDescarte = (mapa, motivo) => { mapa[motivo] = (mapa[motivo] || 0) + 1; };
+const contarDescarte = (mapa, motivo, n = 1) => { mapa[motivo] = (mapa[motivo] || 0) + n; };
 // Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
 const DIAG_ML = { dup: 0, sem_id: 0, http: 0, sem_preco: 0, faixa_preco: 0, review: 0, comissao: 0, outros: 0 };
 const DIAG_SHP = { dup: 0, preco: 0, comissao: 0, vendas: 0, nota: 0, outros: 0 };
@@ -966,6 +966,7 @@ async function coletarFilaWhatsAppProcesso6() {
     const itens = Array.isArray(j?.itens) ? j.itens : [];
     const processo = selecionarProcesso6(itens);
     ML_FUNIL.wpp_fila_total = Number(j?.total) || itens.length;
+    ML_FUNIL.wpp_shopee_brutos = itens.filter((x) => (x.loja || (/shopee/i.test(String(x.link || "")) ? "shopee" : "")) === "shopee").length;
     ML_FUNIL.wpp_processo_shopee = processo.shopee.length;
     ML_FUNIL.wpp_processo_ml = processo.mercadolivre.length;
     ML_FUNIL.ml_wpp = processo.mercadolivre.length;
@@ -1165,7 +1166,7 @@ async function resolverIdsShopee(link) {
     const ids = idsShopeeColetor(atual);
     if (ids) return ids;
     const r = await fetchT(atual, { method: "GET", redirect: "manual",
-      headers: { "User-Agent": UA_NAVEGADOR, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36", Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" } }).catch(() => null);
     if (!r) break;
     const loc = r.headers.get("location");
     if (r.status >= 300 && r.status < 400 && loc) {
@@ -1177,8 +1178,12 @@ async function resolverIdsShopee(link) {
       } catch {}
       continue;
     }
-    if (r.ok) {
-      const html = await lerTextoLimitado(r, 500000);
+    const idsFinal = idsShopeeColetor(r.url || "");
+    if (idsFinal) return idsFinal;
+    if (r.ok || (r.status >= 300 && r.status < 400)) {
+      const html = await lerTextoLimitado(r, 500000).catch(() => "");
+      const mIds = html.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/) || html.match(/-i\.(\d+)\.(\d+)/);
+      if (mIds) return { shopId: mIds[1], itemId: mIds[2] };
       const embutido = html.match(/https?:\/\/(?:s\.shopee\.com\.br|(?:www\.)?shopee\.com\.br)\/[^\s"'<>\\]+/i);
       if (embutido) { atual = dec(embutido[0]).replace(/[),.;]+$/g, ""); continue; }
     } else { try { await r.body?.cancel(); } catch {} }
@@ -1189,6 +1194,11 @@ async function resolverIdsShopee(link) {
 // v266: candidato Telegram/WhatsApp com titulo+foto do post+preco na faixa
 // avanca p/ revisao Curadoria sem API (conferindo prova/link, fora standby).
 async function coletarShopeeRevisao() {
+  const __poolRev = [SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE].filter((x) => x?.link);
+  const __semFotoPreco = __poolRev.filter((x) => !(x.foto && x.titulo
+    && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9)).length;
+  if (__semFotoPreco) contarDescarte(SHP_DESCARTADOS, "revisao_sem_foto_preco", __semFotoPreco);
+  console.log(`[shopee-revisao] pool=${__poolRev.length} sem_foto_preco=${__semFotoPreco}`);
   const ordenados = [...new Map([SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE]
     .filter((x) => x?.link && x?.foto && x?.titulo
       && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9
@@ -1470,7 +1480,7 @@ async function main() {
   ML_FUNIL.candidatos_shopee_enviados = CANDIDATOS_SHOPEE.length;
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   ML_FUNIL.shopee_hibrida = { tg_brutos: ML_FUNIL.tg_shopee_links || 0,
-    wa_brutos: ML_FUNIL.wpp_processo_shopee || 0, api_brutos: ML_FUNIL.shopee_brutos || 0,
+    wa_brutos: ML_FUNIL.wpp_shopee_brutos ?? ML_FUNIL.wpp_processo_shopee ?? 0, api_brutos: ML_FUNIL.shopee_brutos || 0,
     breaker_api: ML_FUNIL.shopee_limite ? "ON" : "OFF",
     descartados_preco: (TG_SHP_DESCARTADOS.preco_fora_faixa || 0) + (SHP_DESCARTADOS.fora_faixa_preco || 0),
     descartados_dup_ou_excluido: (TG_SHP_DESCARTADOS.duplicado || 0) + (SHP_DESCARTADOS.duplicado || 0) + (DIAG_SHP.dup || 0),
