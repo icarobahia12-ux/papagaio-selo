@@ -206,7 +206,7 @@ const SHOPEE_TG_CANAIS = ["achadinhospatotinhas", "achadinhosmamamiseller",
   "achadinhos_divulga", "acheipracasa_ofertas"]; // verificados 29/12: patotinhas 17/17 Shopee, mamamiseller 20/20, divulga volume, acheipracasa condicional href
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
 let CANDIDATOS_SHOPEE = [], CANDIDATOS_SHOPEE_ACK = [], TENDENCIAS = [];
-let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [];
+let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [], SHOPEE_SEEN = new Set();
 let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "organizador", devido: true };
 // v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
 // idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
@@ -1204,12 +1204,20 @@ async function coletarShopeeRevisao() {
       && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9
       && !tituloBloqueadoFonte(x.titulo))
     .map((x) => [x.link, x])).values()]
-    .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 3);
+    .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 12);
   const out = [];
   for (const cand of ordenados) {
+    if (out.length >= 3) break;
     try {
       const ids = await resolverIdsShopee(cand.link).catch(() => null);
       if (!ids) { contarDescarte(SHP_DESCARTADOS, "sem_url_produto"); console.log(`[shopee-revisao] sem_url_produto titulo=${String(cand.titulo).slice(0, 50)}`); continue; }
+      // v269 rodizio: ja entrou/excluido nao ocupa o teto da rodada.
+      if (SHOPEE_SEEN.has(`shopee_${ids.shopId}_${ids.itemId}`)) {
+        contarDescarte(SHP_DESCARTADOS, "revisao_ja_visto");
+        if (SHOPEE_CANDIDATO_TOP?.link === cand.link) CANDIDATOS_SHOPEE_ACK.push(cand.link);
+        CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE.filter((x) => x.link !== cand.link);
+        continue;
+      }
       out.push({ loja: "shopee", fonte: cand.fonte || "telegram_shopee",
         nome: cand.titulo, titulo: cand.titulo, foto: cand.foto,
         preco: cand.preco_anunciado, nota: null, vendidos: null, comissao_pct: null,
@@ -1438,6 +1446,7 @@ async function main() {
       .map((x) => String(x).toUpperCase()));
     if (j?.shopee_cursor) SHOPEE_CURSOR = j.shopee_cursor;
     SHOPEE_CANDIDATO_TOP = j?.shopee_candidato_top || null;
+    SHOPEE_SEEN = new Set(Array.isArray(j?.seen_shopee_ids) ? j.seen_shopee_ids : []);
     console.log(`[memoria] seen_ml=${ML_SEEN.size} shopee_cursor=${SHOPEE_CURSOR.keyword_idx}:${SHOPEE_CURSOR.page} devido=${!!SHOPEE_CURSOR.devido} candidato_top=${SHOPEE_CANDIDATO_TOP ? String(SHOPEE_CANDIDATO_TOP.titulo || SHOPEE_CANDIDATO_TOP.fonte || "sim").slice(0, 50) : "nenhum"} fila_candidatos=${Number(j?.shopee_candidatos_total) || 0}`);
     console.log(`[standby] prontos=${Number.isFinite(prontos) ? prontos : "?"}/${META}`);
     if (Number.isFinite(prontos) && prontos >= META) return;
