@@ -1213,7 +1213,7 @@ async function coletarShopeeRevisao() {
       out.push({ loja: "shopee", fonte: cand.fonte || "telegram_shopee",
         nome: cand.titulo, titulo: cand.titulo, foto: cand.foto,
         preco: cand.preco_anunciado, nota: null, vendidos: null, comissao_pct: null,
-        link: `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(`https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`)}?&affiliate_id=18383460367&sub_id=papagaio-store`, link_origem: cand.link, fonte_fallback: true,
+        link: `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(`https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`)}&affiliate_id=18383460367&sub_id=papagaio-store`, link_origem: cand.link, fonte_fallback: true,
         produto_url: `https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`,
         shop_id: String(ids.shopId), item_id: String(ids.itemId),
         revisao_curadoria_shopee: true, caracteristicas_reais: [cand.titulo] });
