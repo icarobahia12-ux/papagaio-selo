@@ -177,8 +177,8 @@ function preFiltro(item) {
     if (i.loja === "mercadolivre" && (i.preco < ML_PRECO_MIN || i.preco > ML_PRECO_MAX
       || (i.nota != null && i.nota < 4.5) || (i.reviews_total != null && i.reviews_total < 10)
       || (!(i.revisao_curadoria_ml || i.quarentena_ml) && (i.nota == null || i.reviews_total == null)))) motivos.push("fora_filtro_ml");
-    if (i.loja === "shopee" && !i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 119.9 || i.nota < 4.8 || i.vendidos < 150 || i.vendidos > 1500)) motivos.push("fora_filtro_shopee");
-    if (i.loja === "shopee" && i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 119.9 || !(i.shop_id && i.item_id))) motivos.push("fora_filtro_shopee_revisao");
+    if (i.loja === "shopee" && !i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 1499.9 || i.nota < 4.8 || i.vendidos < 150 || i.vendidos > 1500)) motivos.push("fora_filtro_shopee");
+    if (i.loja === "shopee" && i.revisao_curadoria_shopee && (i.preco < 29.9 || i.preco > 1499.9 || !(i.shop_id && i.item_id))) motivos.push("fora_filtro_shopee_revisao");
     // Ganho: Shopee >=R$8; ML proporcional 3,50/8, aliquota 12%.
     const ganho = i.ganho_estimado != null ? Number(i.ganho_estimado)
       : (i.loja === "mercadolivre" && Number(i.preco) > 0 ? Number(i.preco) * 0.12 : null);
@@ -211,7 +211,7 @@ let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "papa bolinhas eletrico"
 // v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
 // idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
 // Espelho obrigatorio em __SHOPEE_KEYWORDS_V230 no Worker.
-const SHOPEE_KEYWORDS = ["papa bolinhas eletrico", "escova eletrica limpeza", "mop spray", "removedor de pelos", "mini ferro vaporizador portatil", "luminaria sensor movimento", "umidificador chama", "luminaria touch led", "projetor astronauta", "ventilador portatil", "massageador cervical", "escova secadora alisadora", "aparador de pelos", "balanca bioimpedancia", "irrigador oral", "escova vapor pet", "fonte bebedouro gato", "brinquedo interativo pet", "luva tira pelos pet", "parafusadeira eletrica portatil", "chave catraca multifuncional", "nivel a laser", "fita nano dupla face", "pistola massageadora", "roda abdominal retorno automatico", "corda pular digital", "faixa elastica resistencia", "suporte celular magnetico carro", "aspirador portatil carro", "carregador inducao", "mini impressora termica", "balanca digital bagagem"]; // v270 32 termos multi-nicho
+const SHOPEE_KEYWORDS = ["papa bolinhas eletrico", "escova eletrica limpeza", "mop spray", "removedor de pelos", "mini ferro vaporizador portatil", "luminaria sensor movimento", "umidificador chama", "luminaria touch led", "projetor astronauta", "ventilador portatil", "massageador cervical", "escova secadora alisadora", "aparador de pelos", "balanca bioimpedancia", "irrigador oral", "escova vapor pet", "fonte bebedouro gato", "brinquedo interativo pet", "luva tira pelos pet", "parafusadeira eletrica portatil", "chave catraca multifuncional", "nivel a laser", "fita nano dupla face", "pistola massageadora", "roda abdominal retorno automatico", "corda pular digital", "faixa elastica resistencia", "suporte celular magnetico carro", "aspirador portatil carro", "carregador inducao", "mini impressora termica", "balanca digital bagagem", "robo aspirador", "projetor portatil", "cadeira ergonomica", "monitor portatil"]; // v271 36 termos piramide
 const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {}, TG_SHP_DESCARTADOS = {};
 const contarDescarte = (mapa, motivo, n = 1) => { mapa[motivo] = (mapa[motivo] || 0) + n; };
 // Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
@@ -250,7 +250,7 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
-  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, shopee_ok: 0 },
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, cota_caros: 0, shopee_ok: 0 },
   yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
   ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
@@ -686,7 +686,7 @@ function scoreFonte(titulo, preco) {
   let score = 0;
   if (/pochete|bolsa transversal|bolsa tiracolo|mochila antirroubo|colete|carteira porta|bolsa organizadora|bolsos|compartimento|divisoria|antirroubo|de perna|de cintura|peitoral/.test(n)) score += 45;
   if (/giratorio|dobravel|magnetico|retratil|portatil|sem fio|dispenser|automatico|eletric|recarregavel|sensor|ajustavel|multifuncional|aspirador|vaporizador|massageador|suporte|sanduicheira|ventilador/.test(n)) score += 35;
-  if (preco != null && preco >= 29.9 && preco <= 119.9) score += 20;
+  if (preco != null && preco >= 29.9 && preco <= 1499.9) score += 20;
   return score;
 }
 function ofertasShopeeTelegram(html, canal = "", limitePosts = 25) {
@@ -753,7 +753,7 @@ async function coletarTelegramShopee() {
       for (const o of ofertas) {
         if (!o.titulo || o.titulo.length < 8) { contarDescarte(TG_SHP_DESCARTADOS, "sem_titulo"); continue; }
         if (tituloBloqueadoFonte(o.titulo)) { contarDescarte(TG_SHP_DESCARTADOS, "categoria_bloqueada_passiva"); continue; }
-        if (o.preco_anunciado != null && (o.preco_anunciado < 29.9 || o.preco_anunciado > 119.9)) {
+        if (o.preco_anunciado != null && (o.preco_anunciado < 29.9 || o.preco_anunciado > 1499.9)) {
           contarDescarte(TG_SHP_DESCARTADOS, "preco_fora_faixa"); continue;
         }
         if (o.preco_anunciado != null) ML_FUNIL.tg_shopee_preco_faixa++;
@@ -966,7 +966,7 @@ async function coletarFilaWhatsAppProcesso6() {
       const titulo = txt(x.titulo);
       const preco = x.preco_anunciado != null ? Number(x.preco_anunciado) : null;
       if (titulo && !tituloBloqueadoFonte(titulo)
-        && !(preco != null && (preco < 29.9 || preco > 119.9))) {
+        && !(preco != null && (preco < 29.9 || preco > 1499.9))) {
         CANDIDATOS_SHOPEE.push({ link: String(x.link || ""), titulo,
           foto: /^https:\/\//i.test(String(x.foto || x.imagem || "")) ? String(x.foto || x.imagem) : null,
           preco_anunciado: preco, fonte: "whatsapp_shopee", grupo: x.grupo || null,
@@ -1118,7 +1118,7 @@ function avaliarShopeeBrutos(brutos) {
         contarDescarte(SHP_DESCARTADOS, duplicadoShp ? "duplicado" : /preco/.test(pre.motivos[0]||"") ? "fora_faixa_preco" : /nota/.test(pre.motivos[0]||"") ? "bloqueio_nota_null" : /link|url/.test(pre.motivos[0]||"") ? "erro_link_afiliado" : (pre.motivos[0] || "fora_filtro_oficial"));
         let motivoDiag = "outros";
         if (duplicadoShp) motivoDiag = "dup";
-        else if (!(Number(i.preco) >= 29.9 && Number(i.preco) <= 119.9)) motivoDiag = "preco";
+        else if (!(Number(i.preco) >= 29.9 && Number(i.preco) <= 1499.9)) motivoDiag = "preco";
         else if (!(Number(i.nota) >= 4.8)) motivoDiag = "nota";
         else if (!(Number(i.vendidos) >= 150 && Number(i.vendidos) <= 1500)) motivoDiag = "vendas";
         else if (!(Number(i.ganho_estimado) >= 8)) motivoDiag = "comissao";
@@ -1188,12 +1188,12 @@ async function resolverIdsShopee(link) {
 async function coletarShopeeRevisao() {
   const __poolRev = [SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE].filter((x) => x?.link);
   const __semFotoPreco = __poolRev.filter((x) => !(x.foto && x.titulo
-    && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9)).length;
+    && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 1499.9)).length;
   if (__semFotoPreco) contarDescarte(SHP_DESCARTADOS, "revisao_sem_foto_preco", __semFotoPreco);
   console.log(`[shopee-revisao] pool=${__poolRev.length} sem_foto_preco=${__semFotoPreco}`);
   const ordenados = [...new Map([SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE]
     .filter((x) => x?.link && x?.foto && x?.titulo
-      && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 119.9
+      && x.preco_anunciado >= 29.9 && x.preco_anunciado <= 1499.9
       && !tituloBloqueadoFonte(x.titulo))
     .map((x) => [x.link, x])).values()]
     .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 12);
@@ -1389,7 +1389,7 @@ async function main() {
     if (!cProva.ok || !cProva.com_prova || !cBloq.bloqueado || cBloq.dados.nota !== null
       || !cOutro.bloqueado || mescla1.preco !== 99.9 || mescla1.nota !== 4.8 || mescla1.reviews_total !== 120
       || mescla2.nota !== 4.9 || mescla2.reviews_total !== 55
-      || SHOPEE_KEYWORDS.length !== 32 || SHOPEE_KEYWORDS[0] !== "papa bolinhas eletrico"
+      || SHOPEE_KEYWORDS.length !== 36 || SHOPEE_KEYWORDS[0] !== "papa bolinhas eletrico"
       || tituloBloqueadoFonte("Kit Potes Hermeticos") !== true
       || tituloBloqueadoFonte("Escova Eletrica Limpeza") !== false)
       throw new Error("dry-run v263 html_ml falhou");
@@ -1461,6 +1461,16 @@ async function main() {
   if (shopee.length > a.length) DIAG_SHP.dup += shopee.length - a.length;
   if (ml.length > b.length) DIAG_ML.dup += ml.length - b.length;
   const mlProntos = b.filter((x) => !x.revisao_curadoria_ml), mlRevisao = b.filter((x) => x.revisao_curadoria_ml);
+  // v271 piramide: cotas por rodada, base barata primeiro; caros teto 2 (>1499.9 nao), premium >299.9 teto1.
+  let __caros = 0, __premium = 0; const __aCota = [];
+  for (const x of [...a].sort((u,v)=>(Number(u.preco)||0)-(Number(v.preco)||0))) {
+    const pr = Number(x.preco) || 0;
+    if (pr > 299.9 && __premium >= 1) { ML_FUNIL.cota_caros = (ML_FUNIL.cota_caros||0)+1; continue; }
+    if (pr > 1499.9) continue;
+    if (pr > 119.9 && __caros >= 2) { ML_FUNIL.cota_caros = (ML_FUNIL.cota_caros||0)+1; continue; }
+    if (pr > 119.9) __caros++; if (pr > 299.9) __premium++; __aCota.push(x);
+  }
+  a.length = 0; a.push(...__aCota);
   for (let i = 0; finais.length < MAX && (i < a.length || i < mlProntos.length); i++) {
     try { if (i < a.length && preFiltro(a[i]).ok) finais.push(a[i]); } catch {}
     try { if (finais.length < MAX && i < mlProntos.length && preFiltro(mlProntos[i]).ok) finais.push(mlProntos[i]); } catch {}
@@ -1485,7 +1495,7 @@ async function main() {
     descartados_preco: (TG_SHP_DESCARTADOS.preco_fora_faixa || 0) + (SHP_DESCARTADOS.fora_faixa_preco || 0),
     descartados_palavra: (TG_SHP_DESCARTADOS.categoria_bloqueada_passiva || 0) + (SHP_DESCARTADOS.saturado_shopee || 0) + (SHP_DESCARTADOS.passivo_capinha || 0),
     descartados_dup_ou_excluido: (TG_SHP_DESCARTADOS.duplicado || 0) + (SHP_DESCARTADOS.duplicado || 0) + (DIAG_SHP.dup || 0),
-    shopee_ok: finais.filter((x) => x.loja === "shopee").length };
+    cota_caros: ML_FUNIL.cota_caros || 0, shopee_ok: finais.filter((x) => x.loja === "shopee").length };
   console.log(`[fontes] tg_shopee_links=${ML_FUNIL.tg_shopee_links} tg_enfileirados=${ML_FUNIL.tg_shopee_enfileirados} wpp_fila=${ML_FUNIL.wpp_fila_total} processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${CANDIDATOS_SHOPEE.length} tendencias=${TENDENCIAS.length}`);
   // POST sempre (mesmo 0 itens) p/ gravar funil + ACK no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
@@ -1505,7 +1515,7 @@ async function main() {
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   imprimirDiag();
   const __h = ML_FUNIL.shopee_hibrida || {};
-  console.log(`[SHOPEE FUNIL] tg_brutos=${__h.tg_brutos || 0} | wa_brutos=${__h.wa_brutos || 0} | api_brutos=${__h.api_brutos || 0} | breaker_api=${__h.breaker_api || "OFF"} | descartados_preco=${__h.descartados_preco || 0} | descartados_palavra=${__h.descartados_palavra || 0} | descartados_dup_ou_excluido=${__h.descartados_dup_ou_excluido || 0} | shopee_ok=${__h.shopee_ok || 0} | standby=${standbyTotal}/50`);
+  console.log(`[SHOPEE FUNIL] tg_brutos=${__h.tg_brutos || 0} | wa_brutos=${__h.wa_brutos || 0} | api_brutos=${__h.api_brutos || 0} | breaker_api=${__h.breaker_api || "OFF"} | descartados_preco=${__h.descartados_preco || 0} | descartados_palavra=${__h.descartados_palavra || 0} | descartados_dup_ou_excluido=${__h.descartados_dup_ou_excluido || 0} | cota_caros=${__h.cota_caros || 0} | shopee_ok=${__h.shopee_ok || 0} | standby=${standbyTotal}/50`);
   console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | FONTES tg_shopee=${ML_FUNIL.tg_shopee_links}/${ML_FUNIL.tg_shopee_enfileirados} wpp_processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${ML_FUNIL.candidatos_shopee_enviados} tendencias=${ML_FUNIL.tendencias_termos} yt_rss=${ML_FUNIL.yt_rss_ok} pin_rss=${ML_FUNIL.pin_rss_ok} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
