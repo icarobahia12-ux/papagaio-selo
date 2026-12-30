@@ -253,7 +253,7 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
-  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0,
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_dup_ou_excluido: 0, shopee_ok: 0 },
   yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
   ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
@@ -1122,7 +1122,7 @@ function avaliarShopeeBrutos(brutos) {
       if (chaveShp) vistosShp.add(chaveShp);
       if (pre.ok && !duplicadoShp) { ML_FUNIL.shopee_oficial++; out.push(i); }
       else {
-        contarDescarte(SHP_DESCARTADOS, duplicadoShp ? "duplicado" : (pre.motivos[0] || "fora_filtro_oficial"));
+        contarDescarte(SHP_DESCARTADOS, duplicadoShp ? "duplicado" : /preco/.test(pre.motivos[0]||"") ? "fora_faixa_preco" : /nota/.test(pre.motivos[0]||"") ? "bloqueio_nota_null" : /link|url/.test(pre.motivos[0]||"") ? "erro_link_afiliado" : (pre.motivos[0] || "fora_filtro_oficial"));
         let motivoDiag = "outros";
         if (duplicadoShp) motivoDiag = "dup";
         else if (!(Number(i.preco) >= 29.9 && Number(i.preco) <= 119.9)) motivoDiag = "preco";
@@ -1199,11 +1199,11 @@ async function coletarShopeeRevisao() {
   for (const cand of ordenados) {
     try {
       const ids = await resolverIdsShopee(cand.link).catch(() => null);
-      if (!ids) { console.log(`[shopee-revisao] sem_ids titulo=${String(cand.titulo).slice(0, 50)}`); continue; }
+      if (!ids) { contarDescarte(SHP_DESCARTADOS, "sem_url_produto"); console.log(`[shopee-revisao] sem_url_produto titulo=${String(cand.titulo).slice(0, 50)}`); continue; }
       out.push({ loja: "shopee", fonte: cand.fonte || "telegram_shopee",
         nome: cand.titulo, titulo: cand.titulo, foto: cand.foto,
         preco: cand.preco_anunciado, nota: null, vendidos: null, comissao_pct: null,
-        link: null, link_origem: cand.link,
+        link: `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(`https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`)}?&affiliate_id=18383460367&sub_id=papagaio-store`, link_origem: cand.link, fonte_fallback: true,
         produto_url: `https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`,
         shop_id: String(ids.shopId), item_id: String(ids.itemId),
         revisao_curadoria_shopee: true, caracteristicas_reais: [cand.titulo] });
@@ -1438,14 +1438,16 @@ async function main() {
   await tokenMl().catch(() => false);
   // v266 tendencias RSS pausadas: so termo, nenhum candidato Shopee valido.
   // await coletarTendenciasRss().catch(() => []);
-  await coletarTelegramShopee().catch(() => []);
-  await coletarFilaWhatsAppProcesso6().catch(() => null);
-  const shopeeApi = await coletarShopee().catch(() => []);
+  const trilhas = await Promise.allSettled([
+    (async () => { try { return await coletarTelegramShopee(); } catch { return []; } })(),
+    (async () => { try { return await coletarFilaWhatsAppProcesso6(); } catch { return null; } })(),
+    (async () => { try { return await coletarShopee(); } catch { return []; } })()]);
+  const shopeeApi = trilhas[2].status === "fulfilled" ? trilhas[2].value : [];
   const shopeeRevisao = await coletarShopeeRevisao().catch(() => []);
   const shopee = [...shopeeApi, ...shopeeRevisao];
   const ml = await coletarMlListagem().catch(() => []);
   const finais = [];
-  const a = dedupe(shopee), b = dedupe(ml);
+  const a = dedupe(shopee).slice(0, 3), b = dedupe(ml);
   if (shopee.length > a.length) DIAG_SHP.dup += shopee.length - a.length;
   if (ml.length > b.length) DIAG_ML.dup += ml.length - b.length;
   const mlProntos = b.filter((x) => !x.revisao_curadoria_ml), mlRevisao = b.filter((x) => x.revisao_curadoria_ml);
@@ -1467,6 +1469,12 @@ async function main() {
     .sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 12);
   ML_FUNIL.candidatos_shopee_enviados = CANDIDATOS_SHOPEE.length;
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
+  ML_FUNIL.shopee_hibrida = { tg_brutos: ML_FUNIL.tg_shopee_links || 0,
+    wa_brutos: ML_FUNIL.wpp_processo_shopee || 0, api_brutos: ML_FUNIL.shopee_brutos || 0,
+    breaker_api: ML_FUNIL.shopee_limite ? "ON" : "OFF",
+    descartados_preco: (TG_SHP_DESCARTADOS.preco_fora_faixa || 0) + (SHP_DESCARTADOS.fora_faixa_preco || 0),
+    descartados_dup_ou_excluido: (TG_SHP_DESCARTADOS.duplicado || 0) + (SHP_DESCARTADOS.duplicado || 0) + (DIAG_SHP.dup || 0),
+    shopee_ok: finais.filter((x) => x.loja === "shopee").length };
   console.log(`[fontes] tg_shopee_links=${ML_FUNIL.tg_shopee_links} tg_enfileirados=${ML_FUNIL.tg_shopee_enfileirados} wpp_fila=${ML_FUNIL.wpp_fila_total} processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${CANDIDATOS_SHOPEE.length} tendencias=${TENDENCIAS.length}`);
   // POST sempre (mesmo 0 itens) p/ gravar funil + ACK no diag /saude.
   const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
@@ -1485,6 +1493,8 @@ async function main() {
   } catch {}
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   imprimirDiag();
+  const __h = ML_FUNIL.shopee_hibrida || {};
+  console.log(`[SHOPEE FUNIL] tg_brutos=${__h.tg_brutos || 0} | wa_brutos=${__h.wa_brutos || 0} | api_brutos=${__h.api_brutos || 0} | breaker_api=${__h.breaker_api || "OFF"} | descartados_preco=${__h.descartados_preco || 0} | descartados_dup_ou_excluido=${__h.descartados_dup_ou_excluido || 0} | shopee_ok=${__h.shopee_ok || 0} | standby=${standbyTotal}/50`);
   console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | FONTES tg_shopee=${ML_FUNIL.tg_shopee_links}/${ML_FUNIL.tg_shopee_enfileirados} wpp_processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${ML_FUNIL.candidatos_shopee_enviados} tendencias=${ML_FUNIL.tendencias_termos} yt_rss=${ML_FUNIL.yt_rss_ok} pin_rss=${ML_FUNIL.pin_rss_ok} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
