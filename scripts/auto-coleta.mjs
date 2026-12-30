@@ -207,14 +207,11 @@ const SHOPEE_TG_CANAIS = ["achadinhospatotinhas", "achadinhosmamamiseller",
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
 let CANDIDATOS_SHOPEE = [], CANDIDATOS_SHOPEE_ACK = [], TENDENCIAS = [];
 let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [], SHOPEE_SEEN = new Set();
-let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "organizador", devido: true };
+let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "papa bolinhas eletrico", devido: true };
 // v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
 // idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
 // Espelho obrigatorio em __SHOPEE_KEYWORDS_V230 no Worker.
-const SHOPEE_KEYWORDS = ["organizador", "pochete de perna", "garrafa térmica",
-  "bolsa transversal antirroubo", "balança digital", "mochila antirroubo",
-  "umidificador", "organizador viagem", "mini processador",
-  "suporte organizador", "escova elétrica limpeza", "colete peitoral"];
+const SHOPEE_KEYWORDS = ["papa bolinhas eletrico", "escova eletrica limpeza", "mop spray", "removedor de pelos", "mini ferro vaporizador portatil", "luminaria sensor movimento", "umidificador chama", "luminaria touch led", "projetor astronauta", "ventilador portatil", "massageador cervical", "escova secadora alisadora", "aparador de pelos", "balanca bioimpedancia", "irrigador oral", "escova vapor pet", "fonte bebedouro gato", "brinquedo interativo pet", "luva tira pelos pet", "parafusadeira eletrica portatil", "chave catraca multifuncional", "nivel a laser", "fita nano dupla face", "pistola massageadora", "roda abdominal retorno automatico", "corda pular digital", "faixa elastica resistencia", "suporte celular magnetico carro", "aspirador portatil carro", "carregador inducao", "mini impressora termica", "balanca digital bagagem"]; // v270 32 termos multi-nicho
 const ML_DESCARTADOS = {}, SHP_DESCARTADOS = {}, TG_SHP_DESCARTADOS = {};
 const contarDescarte = (mapa, motivo, n = 1) => { mapa[motivo] = (mapa[motivo] || 0) + n; };
 // Diagnostico detalhado (so console/funil; nao altera filtro nem regra).
@@ -253,7 +250,7 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
-  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_dup_ou_excluido: 0, shopee_ok: 0 },
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, shopee_ok: 0 },
   yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
   ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
@@ -674,19 +671,21 @@ function ofertasMlTelegram(html, limitePosts = 50) {
 
 const normFonte = (t) => String(t || "").toLowerCase().normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+const SATURADO_SHOPEE_FONTE = /\b(potes?|hermeticos?|escorredor|ralador|fatiador|descascador|forma de gelo|mini processador|porta tempero|suporte detergente|tabua de corte|peneira|espremedor|garrafa termica|copo termico|stanley|organizador(?:a|es|as)?|caixa organizadora|sapateira|cabide|cesto|prateleira|necessaire|capinha|pelicula|ring light|anel de luz)\b/;
 const PASSIVO_FONTE = /\b(camiseta|camisa social|blusa|vestido|calca jeans|legging|bermuda|saia|jaqueta|moletom|tenis|sapato|sandalia|chinelo|bota|relogio|smartwatch|joia|semijoia|bijuteria|colar|brinco|anel|capinha|capa de celular|serum|perfume|creme|maquiagem|batom|suplemento|ebook|curso|livro|sofa|guarda roupa|armario|estante|colchao)\b/;
 function tituloBloqueadoFonte(titulo) {
   const n = normFonte(titulo);
   if (!n) return true;
   const contextoDemo = /\b(organizador|suporte|sapateira|dispenser|porta)\b/.test(n);
+  if (SATURADO_SHOPEE_FONTE.test(n)) return true; // v270 anti-saturados Shopee
   if (PASSIVO_FONTE.test(n) && !contextoDemo) return true;
   return false;
 }
 function scoreFonte(titulo, preco) {
   const n = normFonte(titulo);
   let score = 0;
-  if (/pochete|bolsa transversal|bolsa tiracolo|mochila antirroubo|colete|carteira porta|organizador de viagem|bolsa organizadora|necessaire organizadora|bolsos|compartimento|divisoria|antirroubo|de perna|de cintura|peitoral/.test(n)) score += 45;
-  if (/giratorio|dobravel|magnetico|retratil|portatil|sem fio|organizador|dispenser|automatico|eletric|recarregavel|sensor|ajustavel|multifuncional|aspirador|vaporizador|massageador|suporte|escorredor|ralador|hermetico|sanduicheira|ventilador/.test(n)) score += 35;
+  if (/pochete|bolsa transversal|bolsa tiracolo|mochila antirroubo|colete|carteira porta|bolsa organizadora|bolsos|compartimento|divisoria|antirroubo|de perna|de cintura|peitoral/.test(n)) score += 45;
+  if (/giratorio|dobravel|magnetico|retratil|portatil|sem fio|dispenser|automatico|eletric|recarregavel|sensor|ajustavel|multifuncional|aspirador|vaporizador|massageador|suporte|sanduicheira|ventilador/.test(n)) score += 35;
   if (preco != null && preco >= 29.9 && preco <= 119.9) score += 20;
   return score;
 }
@@ -775,14 +774,7 @@ async function coletarTelegramShopee() {
   ML_FUNIL.tg_shopee_enfileirados = unicos.length;
   return unicos;
 }
-const TERMOS_TENDENCIA = ["pochete de perna", "bolsa transversal antirroubo",
-  "mochila antirroubo", "organizador giratorio", "organizador de viagem",
-  "escova eletrica limpeza", "garrafa termica", "suporte organizador",
-  "mini processador", "balanca digital", "umidificador", "colete peitoral",
-  "escorredor de louca", "ralador giratorio", "pote hermetico",
-  "bomba eletrica vacuo", "sanduicheira eletrica", "ventilador luminaria",
-  "porta temperos giratorio", "aspirador portatil", "massageador eletrico",
-  "luminaria sensor", "dispenser automatico", "saboneteira automatica"];
+const TERMOS_TENDENCIA = SHOPEE_KEYWORDS;
 function termosTendenciaDeTitulos(titulos, fonte) {
   const mapa = new Map();
   for (const titulo of titulos || []) {
@@ -1397,12 +1389,12 @@ async function main() {
     if (!cProva.ok || !cProva.com_prova || !cBloq.bloqueado || cBloq.dados.nota !== null
       || !cOutro.bloqueado || mescla1.preco !== 99.9 || mescla1.nota !== 4.8 || mescla1.reviews_total !== 120
       || mescla2.nota !== 4.9 || mescla2.reviews_total !== 55
-      || SHOPEE_KEYWORDS[0] !== "organizador" || SHOPEE_KEYWORDS[1] !== "pochete de perna"
-      || !SHOPEE_KEYWORDS.includes("bolsa transversal antirroubo")
-      || !SHOPEE_KEYWORDS.includes("escova elétrica limpeza"))
+      || SHOPEE_KEYWORDS.length !== 32 || SHOPEE_KEYWORDS[0] !== "papa bolinhas eletrico"
+      || tituloBloqueadoFonte("Kit Potes Hermeticos") !== true
+      || tituloBloqueadoFonte("Escova Eletrica Limpeza") !== false)
       throw new Error("dry-run v263 html_ml falhou");
     const tgShopee = ofertasShopeeTelegram(
-      '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Escorredor de Louca Organizador 13 Pratos<br>Por R$ 45,90<br><a href="https://s.shopee.com.br/abc123">Comprar</a></div></div>'
+      '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Escova Eletrica Limpeza Recarregavel<br>Por R$ 45,90<br><a href="https://s.shopee.com.br/abc123">Comprar</a></div></div>'
       + '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Camiseta Basica Algodao<br>Por R$ 39,90<br><a href="https://s.shopee.com.br/roupa1">Comprar</a></div></div>',
       "achadinhosmamamiseller", 25);
     const processo6 = selecionarProcesso6([
@@ -1415,7 +1407,7 @@ async function main() {
       { link: "https://meli.la/c", loja: "mercadolivre", processo6: true },
       { link: "https://meli.la/d", loja: "mercadolivre" }]);
     const termosTeste = termosTendenciaDeTitulos(
-      ["Pochete de perna com bolsos", "Organizador giratorio de cozinha", "Camiseta basica"],
+      ["Escova eletrica limpeza recarregavel", "Kit potes hermeticos", "Camiseta basica"],
       "youtube_rss_teste");
     console.log("[dry-run] fontes_v264", { tg_shopee: tgShopee.length,
       titulo: tgShopee[0]?.titulo, preco: tgShopee[0]?.preco_anunciado,
@@ -1424,8 +1416,7 @@ async function main() {
     if (tgShopee.length !== 2 || tgShopee[0]?.preco_anunciado !== 45.9
       || !tituloBloqueadoFonte(tgShopee[1]?.titulo)
       || processo6.shopee.length !== 3 || processo6.mercadolivre.length !== 3
-      || !termosTeste.some((x) => x.termo === "pochete de perna")
-      || !termosTeste.some((x) => x.termo === "organizador giratorio"))
+      || !termosTeste.some((x) => x.termo === "escova eletrica limpeza"))
       throw new Error("dry-run v264 fontes falhou");
     if (!preFiltro(mock).ok || tg[0]?.preco_tg !== 89.9 || ld.preco !== 99.9 || ld.reviews_total !== 120
       || ids.catalogos[0] !== "MLB12345678" || ids.itens[0] !== "MLB987654321"
@@ -1492,6 +1483,7 @@ async function main() {
     wa_brutos: ML_FUNIL.wpp_shopee_brutos ?? ML_FUNIL.wpp_processo_shopee ?? 0, api_brutos: ML_FUNIL.shopee_brutos || 0,
     breaker_api: ML_FUNIL.shopee_limite ? "ON" : "OFF",
     descartados_preco: (TG_SHP_DESCARTADOS.preco_fora_faixa || 0) + (SHP_DESCARTADOS.fora_faixa_preco || 0),
+    descartados_palavra: (TG_SHP_DESCARTADOS.categoria_bloqueada_passiva || 0) + (SHP_DESCARTADOS.saturado_shopee || 0) + (SHP_DESCARTADOS.passivo_capinha || 0),
     descartados_dup_ou_excluido: (TG_SHP_DESCARTADOS.duplicado || 0) + (SHP_DESCARTADOS.duplicado || 0) + (DIAG_SHP.dup || 0),
     shopee_ok: finais.filter((x) => x.loja === "shopee").length };
   console.log(`[fontes] tg_shopee_links=${ML_FUNIL.tg_shopee_links} tg_enfileirados=${ML_FUNIL.tg_shopee_enfileirados} wpp_fila=${ML_FUNIL.wpp_fila_total} processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${CANDIDATOS_SHOPEE.length} tendencias=${TENDENCIAS.length}`);
@@ -1513,7 +1505,7 @@ async function main() {
   ML_FUNIL.duracao_ms = Date.now() - inicioColeta;
   imprimirDiag();
   const __h = ML_FUNIL.shopee_hibrida || {};
-  console.log(`[SHOPEE FUNIL] tg_brutos=${__h.tg_brutos || 0} | wa_brutos=${__h.wa_brutos || 0} | api_brutos=${__h.api_brutos || 0} | breaker_api=${__h.breaker_api || "OFF"} | descartados_preco=${__h.descartados_preco || 0} | descartados_dup_ou_excluido=${__h.descartados_dup_ou_excluido || 0} | shopee_ok=${__h.shopee_ok || 0} | standby=${standbyTotal}/50`);
+  console.log(`[SHOPEE FUNIL] tg_brutos=${__h.tg_brutos || 0} | wa_brutos=${__h.wa_brutos || 0} | api_brutos=${__h.api_brutos || 0} | breaker_api=${__h.breaker_api || "OFF"} | descartados_preco=${__h.descartados_preco || 0} | descartados_palavra=${__h.descartados_palavra || 0} | descartados_dup_ou_excluido=${__h.descartados_dup_ou_excluido || 0} | shopee_ok=${__h.shopee_ok || 0} | standby=${standbyTotal}/50`);
   console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | FONTES tg_shopee=${ML_FUNIL.tg_shopee_links}/${ML_FUNIL.tg_shopee_enfileirados} wpp_processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${ML_FUNIL.candidatos_shopee_enviados} tendencias=${ML_FUNIL.tendencias_termos} yt_rss=${ML_FUNIL.yt_rss_ok} pin_rss=${ML_FUNIL.pin_rss_ok} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
