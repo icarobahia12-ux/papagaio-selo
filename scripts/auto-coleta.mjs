@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v264-fontes: Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
+// Coletor Papagaio Store v307-shopee-1h-aliases (base v264-fontes): Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
 // /p/{catalogId} so p/ campo nulo, teto 10/rodada, diag html_*) + rotacao
 // Shopee demonstrável padrao pochete intercalada (cursor termo+pagina).
 // Base v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
@@ -671,7 +671,7 @@ function ofertasMlTelegram(html, limitePosts = 50) {
 
 const normFonte = (t) => String(t || "").toLowerCase().normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
-const SATURADO_SHOPEE_FONTE = /\b(potes?|hermeticos?|escorredor|ralador|fatiador|descascador|forma de gelo|mini processador|porta tempero|suporte detergente|tabua de corte|peneira|espremedor|garrafa termica|copo termico|stanley|organizador(?:a|es|as)?|caixa organizadora|sapateira|cabide|cesto|prateleira|necessaire|capinha|pelicula|ring light|anel de luz)\b/;
+const SATURADO_SHOPEE_FONTE = /\b(potes?|hermeticos?|escorredor|ralador|fatiador|descascador|forma de gelo|mini processador|porta tempero|suporte detergente|tabua de corte|peneira|espremedor|garrafa termica|copo termico|stanley|organizador(?:a|es|as)?|caixa organizadora|sapateira|cabide|cesto|prateleira|necessaire|capinha|pelicula|ring light|anel de luz|fitas? (de )?led)\b/;
 const PASSIVO_FONTE = /\b(camiseta|camisa social|blusa|vestido|calca jeans|legging|bermuda|saia|jaqueta|moletom|tenis|sapato|sandalia|chinelo|bota|relogio|smartwatch|joia|semijoia|bijuteria|colar|brinco|anel|capinha|capa de celular|serum|perfume|creme|maquiagem|batom|suplemento|ebook|curso|livro|sofa|guarda roupa|armario|estante|colchao)\b/;
 function tituloBloqueadoFonte(titulo) {
   const n = normFonte(titulo);
@@ -1110,8 +1110,12 @@ function avaliarShopeeBrutos(brutos) {
         && Number(i.ganho_estimado) >= 5.5;
       if (sombraOk) ML_FUNIL.shopee_sombra++;
       const pre = preFiltro(i);
+      if (tituloBloqueadoFonte(i.nome)) pre.motivos.push("saturado_shopee"); // v307 API tambem passa no anti-saturado
+      if (!(Number(i.comissao_pct) >= 14)) pre.motivos.push("comissao_abaixo_14"); // v307 gate oficial
+      pre.ok = !pre.motivos.length;
       const chaveShp = String((i.shop_id && i.item_id) ? `${i.shop_id}:${i.item_id}` : (i.item_id || i.produto_url || i.link || "")).toLowerCase();
-      const duplicadoShp = !!(chaveShp && vistosShp.has(chaveShp));
+      const duplicadoShp = !!(chaveShp && (vistosShp.has(chaveShp)
+        || (i.shop_id && i.item_id && SHOPEE_SEEN.has(`shopee_${i.shop_id}_${i.item_id}`)))); // v307 seen nao volta
       if (chaveShp) vistosShp.add(chaveShp);
       if (pre.ok && !duplicadoShp) { ML_FUNIL.shopee_oficial++; out.push(i); }
       else {
@@ -1130,8 +1134,24 @@ function avaliarShopeeBrutos(brutos) {
       }
     } catch { contarDescarte(SHP_DESCARTADOS, "erro_item"); diagShp("outros"); continue; }
   }
+  out.sort((x, y) => (scoreFonte(y.nome, y.preco) + Math.min(40, Number(y.ganho_estimado) || 0))
+    - (scoreFonte(x.nome, x.preco) + Math.min(40, Number(x.ganho_estimado) || 0))); // v307 melhor primeiro no teto 3
   ML_FUNIL.shopee_ok = out.length;
   return out;
+}
+// v307: UMA GraphQL com aliases = candidato (prova) + 3 termos demonstráveis.
+// sort2 vendas pagina funda (topo saturado >1500), sort5 comissao AMS,
+// sort1 relevancia. Cadencia 1h no Worker; breaker 10000 segue valendo.
+const SHP_NODES = "nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar }";
+function montarQueryShopeeV307({ idx = 0, pagina = 1, candidatoIds = null } = {}) {
+  const kw = (d) => SHOPEE_KEYWORDS[(idx + d) % SHOPEE_KEYWORDS.length].replace(/["\\]/g, "");
+  const pagFunda = [3, 5, 6][Math.max(0, Math.min(2, pagina - 1))];
+  const partes = [];
+  if (candidatoIds) partes.push(`cand: productOfferV2(itemId: ${Number(candidatoIds.itemId)}, shopId: ${Number(candidatoIds.shopId)}, page: 1, limit: 10) { ${SHP_NODES} }`);
+  partes.push(`a: productOfferV2(keyword: "${kw(0)}", sortType: 2, limit: 50, page: ${pagFunda}) { ${SHP_NODES} }`);
+  partes.push(`b: productOfferV2(keyword: "${kw(1)}", sortType: 5, isAMSOffer: true, limit: 50, page: 1) { ${SHP_NODES} }`);
+  partes.push(`c: productOfferV2(keyword: "${kw(2)}", sortType: 1, limit: 50, page: 2) { ${SHP_NODES} }`);
+  return `query { ${partes.join(" ")} }`;
 }
 
 async function shopeeGraphqlColetor(query) {
@@ -1234,7 +1254,7 @@ async function coletarShopee() {
     ML_FUNIL.shopee_cursor = `${Number(cursor.keyword_idx) || 0}:${pagina}`;
     ML_FUNIL.shopee_keyword = keyword;
     if (!cursor.devido) {
-      console.log(`[shopee] cadencia_3h cursor=${ML_FUNIL.shopee_cursor} keyword=${keyword} sem chamada`);
+      console.log(`[shopee] cadencia_1h cursor=${ML_FUNIL.shopee_cursor} keyword=${keyword} sem chamada`);
       return [];
     }
     let brutos = [];
@@ -1256,55 +1276,38 @@ async function coletarShopee() {
         if (ids) { candidato = cand; break; }
         console.log(`[shopee-candidato] sem_ids fonte=${cand.fonte || "?"} titulo=${String(cand.titulo || "").slice(0, 50)}; tenta proximo`);
       }
-      if (candidato?.link) {
-        if (ids) {
-          ML_FUNIL.shopee_tentativa = true;
-          ML_FUNIL.shopee_candidato_tentativa = true;
-          ML_FUNIL.shopee_keyword = `candidato:${String(candidato.titulo || candidato.fonte || "fonte").slice(0, 50)}`;
-          const queryCand = `query { productOfferV2(itemId: ${Number(ids.itemId)}, shopId: ${Number(ids.shopId)}, page: 1, limit: 10) { nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar } } }`;
-          const { r, j } = await shopeeGraphqlColetor(queryCand);
-          const erroCand = JSON.stringify(j?.errors || "").slice(0, 300);
-          if (!r?.ok || j?.errors?.length) {
-            SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
-            ML_FUNIL.shopee_err = SHOPEE_ERR;
-            if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erroCand)) ML_FUNIL.shopee_limite = 1;
-            console.warn(`[shopee-candidato] erro=${SHOPEE_ERR} fonte=${candidato.fonte || "?"} titulo=${String(candidato.titulo || "").slice(0, 50)}; candidato fica p/ proxima janela`);
-            return [];
-          }
-          const nodesCand = Array.isArray(j?.data?.productOfferV2?.nodes) ? j.data.productOfferV2.nodes : [];
-          const nodeCand = nodesCand.find((n) => String(n.itemId) === String(ids.itemId)
-            && String(n.shopId) === String(ids.shopId));
-          // Avaliado na janela: sai da fila/candidatos mesmo se filtro reprovar.
-          if (SHOPEE_CANDIDATO_TOP?.link === candidato.link) CANDIDATOS_SHOPEE_ACK.push(candidato.link);
-          CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE.filter((x) => x.link !== candidato.link);
-          if (!nodeCand) {
-            ML_FUNIL.shopee_brutos = 0;
-            contarDescarte(SHP_DESCARTADOS, "candidato_sem_node");
-            console.log(`[shopee-candidato] sem_node fonte=${candidato.fonte || "?"} titulo=${String(candidato.titulo || "").slice(0, 50)}`);
-            return [];
-          }
-          const avaliados = avaliarShopeeBrutos([nodeCand])
-            .map((i) => ({ ...i, fonte: candidato.fonte || "telegram_shopee",
-              link_origem: candidato.link }));
-          ML_FUNIL.shopee_candidato_ok = avaliados.length;
-          console.log(`[shopee-candidato] fonte=${candidato.fonte || "?"} titulo=${String(nodeCand.productName || candidato.titulo || "").slice(0, 60)} oficial=${avaliados.length}`);
-          return avaliados;
-        }
-      }
+      // v307: candidato NAO consome mais a janela sozinho; entra como
+      // alias na mesma GraphQL dos 3 termos. Pool unico, dedupe unico.
       ML_FUNIL.shopee_tentativa = true;
-      const query = `query { productOfferV2(keyword: "${keyword.replace(/["\\]/g, "")}", sortType: 2, limit: 50, page: ${pagina}) { nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar } } }`;
+      ML_FUNIL.shopee_candidato_tentativa = !!(candidato && ids);
+      const idxKw = Math.max(0, Math.min(SHOPEE_KEYWORDS.length - 1, Number(cursor.keyword_idx) || 0));
+      ML_FUNIL.shopee_keyword = [0, 1, 2].map((d) => SHOPEE_KEYWORDS[(idxKw + d) % SHOPEE_KEYWORDS.length]).join("+");
+      const query = montarQueryShopeeV307({ idx: idxKw, pagina, candidatoIds: (candidato && ids) ? ids : null });
       const { r, j } = await shopeeGraphqlColetor(query);
       const erro = JSON.stringify(j?.errors || "").slice(0, 300);
-      if (!r?.ok || j?.errors?.length) {
+      const dados = j?.data || {};
+      const nodesDe = (k) => Array.isArray(dados?.[k]?.nodes) ? dados[k].nodes : [];
+      brutos = [...nodesDe("cand"), ...nodesDe("a"), ...nodesDe("b"), ...nodesDe("c")];
+      if ((!r?.ok || j?.errors?.length) && !brutos.length) {
         SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
         ML_FUNIL.shopee_err = SHOPEE_ERR;
         if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erro)) ML_FUNIL.shopee_limite = 1;
         console.warn(`[shopee] shopee_limite=${ML_FUNIL.shopee_limite} shopee_err=${SHOPEE_ERR} cursor=${ML_FUNIL.shopee_cursor}; segue ML sem repetir`);
         return [];
       }
-      brutos = Array.isArray(j?.data?.productOfferV2?.nodes) ? j.data.productOfferV2.nodes : [];
-      console.log(`[shopee] keyword=${keyword} pagina=${pagina} brutos=${brutos.length}`);
-      return avaliarShopeeBrutos(brutos);
+      if (candidato && ids) {
+        // Avaliado na janela: sai da fila mesmo se filtro reprovar.
+        if (SHOPEE_CANDIDATO_TOP?.link === candidato.link) CANDIDATOS_SHOPEE_ACK.push(candidato.link);
+        CANDIDATOS_SHOPEE = CANDIDATOS_SHOPEE.filter((x) => x.link !== candidato.link);
+        if (!nodesDe("cand").some((n) => String(n.itemId) === String(ids.itemId) && String(n.shopId) === String(ids.shopId)))
+          contarDescarte(SHP_DESCARTADOS, "candidato_sem_node");
+      }
+      console.log(`[shopee] v307 keywords=${ML_FUNIL.shopee_keyword} pagina=${pagina} cand=${nodesDe("cand").length} a=${nodesDe("a").length} b=${nodesDe("b").length} c=${nodesDe("c").length} brutos=${brutos.length}`);
+      const avaliados = avaliarShopeeBrutos(brutos).map((i) => (candidato && ids
+        && String(i.item_id) === String(ids.itemId) && String(i.shop_id) === String(ids.shopId))
+        ? { ...i, fonte: candidato.fonte || "telegram_shopee", link_origem: candidato.link } : i);
+      ML_FUNIL.shopee_candidato_ok = avaliados.filter((i) => i.link_origem).length;
+      return avaliados;
     }
     const r = await fetchT(`${WORKER_URL}/api/shopee-ofertas-coletor`, { headers: cab() });
     const j = await r.json().catch(() => null);
@@ -1391,7 +1394,10 @@ async function main() {
       || mescla2.nota !== 4.9 || mescla2.reviews_total !== 55
       || SHOPEE_KEYWORDS.length !== 36 || SHOPEE_KEYWORDS[0] !== "papa bolinhas eletrico"
       || tituloBloqueadoFonte("Kit Potes Hermeticos") !== true
-      || tituloBloqueadoFonte("Escova Eletrica Limpeza") !== false)
+      || tituloBloqueadoFonte("Escova Eletrica Limpeza") !== false
+      || tituloBloqueadoFonte("Fita LED RGB 15M") !== true
+      || !montarQueryShopeeV307({ idx: 3, pagina: 2, candidatoIds: { shopId: 1, itemId: 2 } }).includes("cand: productOfferV2")
+      || !montarQueryShopeeV307({ idx: 3, pagina: 2 }).includes("page: 5"))
       throw new Error("dry-run v263 html_ml falhou");
     const tgShopee = ofertasShopeeTelegram(
       '<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text">Escova Eletrica Limpeza Recarregavel<br>Por R$ 45,90<br><a href="https://s.shopee.com.br/abc123">Comprar</a></div></div>'
