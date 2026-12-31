@@ -34,7 +34,7 @@ def coletar():
         print("coletor falhou", e)
 
 try:
-    estado = json.loads(get(API+"/estado"))
+    estado = json.loads(get(API+"/estado?leve=1"))
 except Exception as e:
     print("estado falhou", e); coletar(); sys.exit(0)
 def pend(p):
@@ -61,7 +61,7 @@ for p in pendentes:
                 "[base][logo]overlay=W-w-W*0.035:H*0.135,format=yuv420p[v]")
       subprocess.run(["ffmpeg","-y","-v","error","-i",orig,"-i",LOGO,"-filter_complex",filtro,
                       "-map","[v]","-map","0:a?",
-                      "-c:v","libx264","-preset","medium","-crf","16",
+                      "-c:v","libx264","-preset","veryfast","-crf","16",
                       "-maxrate","12M","-bufsize","24M","-profile:v","high","-level","4.1",
                       "-pix_fmt","yuv420p","-c:a","copy","-movflags","+faststart",selo],check=True)
       progresso(pid,"Enviando o vídeo com selo",85)
@@ -71,4 +71,6 @@ for p in pendentes:
       print(pid, "selado ->", out.get("etapa"), out.get("numero"))
   except Exception as e:
     print("selo falhou", e)
-coletar()
+# v335: selou nesta rodada -> nao roda coletor (ate 8min) segurando a
+# fila concurrency do workflow; proxima rodada (cron/dispatch) coleta.
+print("selados nesta rodada; coletor fica pra proxima rodada")
