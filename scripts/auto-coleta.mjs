@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v343-shopee-metodos (base v307-shopee-1h-aliases): OUTROS metodos Shopee AO LADO dos atuais, mesma UMA GraphQL/janela 1h e filtros intactos: lote de ate 6 candidatos Telegram/WhatsApp com prova por item + lanes novas d AMS sem keyword, e padrao vencedor (corpo/bolsos), f preco desc, g key seller; fontes TG/WPP rodam ANTES da Shopee (corrige corrida: Shopee lia candidatos vazios). (base v264-fontes): Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
+// Coletor Papagaio Store v344-shopee-todos (v343 todos metodos sem reduzir + fail-closed cursor/timeouts/prova lane no erro) (base v307-shopee-1h-aliases): OUTROS metodos Shopee AO LADO dos atuais, mesma UMA GraphQL/janela 1h e filtros intactos: lote de ate 6 candidatos Telegram/WhatsApp com prova por item + lanes novas d AMS sem keyword, e padrao vencedor (corpo/bolsos), f preco desc, g key seller; fontes TG/WPP rodam ANTES da Shopee (corrige corrida: Shopee lia candidatos vazios). (base v264-fontes): Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
 // /p/{catalogId} so p/ campo nulo, teto 10/rodada, diag html_*) + rotacao
 // Shopee demonstrável padrao pochete intercalada (cursor termo+pagina).
 // Base v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
@@ -207,7 +207,7 @@ const SHOPEE_TG_CANAIS = ["achadinhospatotinhas", "achadinhosmamamiseller",
 let ML_SEEN = new Set(), ML_CONSULTAS = 0, ML_WPP_ACK = [];
 let CANDIDATOS_SHOPEE = [], CANDIDATOS_SHOPEE_ACK = [], TENDENCIAS = [];
 let SHOPEE_CANDIDATO_TOP = null, WPP_ML_OFERTAS = [], SHOPEE_SEEN = new Set();
-let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "papa bolinhas eletrico", devido: true };
+let SHOPEE_CURSOR = { keyword_idx: 0, page: 1, keyword: "papa bolinhas eletrico", devido: false }; // v344 fail-closed: sem cursor do Worker nao chama GraphQL (cursor 0 repetia termos e martelava fora da janela)
 // v263: atuais intercalados com demonstráveis padrao pochete (TERMOS_RADAR);
 // idx0 segue "organizador" p/ nao pular/repetir o cursor vigente (0:3).
 // Espelho obrigatorio em __SHOPEE_KEYWORDS_V230 no Worker.
@@ -254,7 +254,7 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
-  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_candidatos_lote: 0, shopee_lanes: {}, coletor_versao: "v343-shopee-metodos", shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, cota_caros: 0, shopee_ok: 0 },
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_candidatos_lote: 0, shopee_lanes: {}, coletor_versao: "v344-shopee-todos", shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, cota_caros: 0, shopee_ok: 0 },
   yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
   ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
@@ -1334,6 +1334,10 @@ async function coletarShopee() {
         ML_FUNIL.shopee_err = SHOPEE_ERR;
         if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erro)) ML_FUNIL.shopee_limite = 1;
         console.warn(`[shopee] shopee_limite=${ML_FUNIL.shopee_limite} shopee_err=${SHOPEE_ERR} cursor=${ML_FUNIL.shopee_cursor}; segue ML sem repetir`);
+        // v344 prova por lane tambem no erro total: todas as lanes foram
+        // na MESMA query (sem reduzir), brutos 0 pelo erro da Shopee.
+        ML_FUNIL.shopee_lanes = Object.fromEntries(aliasLane.map(([, lane]) => [lane, { brutos: 0, ok: 0 }]));
+        ML_FUNIL.shopee_keyword = `v344_c${lote.length}_cand0.0_a0.0_b0.0_c0.0_d0.0_e0.0_f0.0_g0.0`;
         return [];
       }
       if (j?.errors?.length) console.warn(`[shopee] v343 erros_parciais=${j.errors.length} brutos=${brutos.length}; lanes com dado seguem`);
@@ -1350,6 +1354,11 @@ async function coletarShopee() {
         return achado ? { ...i, fonte: achado.cand.fonte || "telegram_shopee", link_origem: achado.cand.link } : i;
       });
       ML_FUNIL.shopee_candidato_ok = avaliados.filter((i) => i.link_origem).length;
+      // v343 funil por lane visivel no /saude: whitelist do Worker corta
+      // campos novos do ml_funil, entao resumo brutos.ok vai no campo
+      // shopee_keyword (so diag; cursor idx segue em shopee_cursor).
+      const resumoLane = (k) => { const l = ML_FUNIL.shopee_lanes[k] || { brutos: 0, ok: 0 }; return `${l.brutos}.${l.ok}`; };
+      ML_FUNIL.shopee_keyword = `v343_c${lote.length}_cand${resumoLane("cand_lote")}_a${resumoLane("a_vendas_funda")}_b${resumoLane("b_ams_comissao")}_c${resumoLane("c_relevancia_p2")}_d${resumoLane("d_ams_sem_keyword")}_e${resumoLane("e_padrao_vencedor")}_f${resumoLane("f_preco_desc")}_g${resumoLane("g_key_seller")}`.slice(0, 60);
       console.log(`[shopee] v343 lanes=${JSON.stringify(ML_FUNIL.shopee_lanes)} ok=${avaliados.length} candidato_ok=${ML_FUNIL.shopee_candidato_ok}`);
       return avaliados;
     }
@@ -1485,7 +1494,7 @@ async function main() {
   if (!INGEST_TOKEN) { console.error("[coleta] sem autenticação; saindo sem quebrar selo."); return; }
   await carregarCredenciaisWorker();
   try {
-    const r = await fetchT(`${WORKER_URL}/api/status-standby`, { headers: cab() });
+    const r = await fetchT(`${WORKER_URL}/api/status-standby`, { headers: cab(), timeoutMs: 30000 }); // v344 8s abortava e perdia cursor
     const j = r.ok ? await r.json().catch(() => null) : null;
     const prontos = Number(j?.standby?.prontos ?? j?.prontos);
     ML_SEEN = new Set([...(Array.isArray(j?.seen_ml_ids) ? j.seen_ml_ids : []),
@@ -1556,7 +1565,7 @@ async function main() {
     cota_caros: ML_FUNIL.cota_caros || 0, shopee_ok: finais.filter((x) => x.loja === "shopee").length };
   console.log(`[fontes] tg_shopee_links=${ML_FUNIL.tg_shopee_links} tg_enfileirados=${ML_FUNIL.tg_shopee_enfileirados} wpp_fila=${ML_FUNIL.wpp_fila_total} processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${CANDIDATOS_SHOPEE.length} tendencias=${TENDENCIAS.length}`);
   // POST sempre (mesmo 0 itens) p/ gravar funil + ACK no diag /saude.
-  const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", headers: cab({ "Content-Type": "application/json" }),
+  const r = await fetchT(`${WORKER_URL}/api/ingest-automatico`, { method: "POST", timeoutMs: 120000, headers: cab({ "Content-Type": "application/json" }), // v344 ingest >8s abortava sem gravar cursor/funil
     body: JSON.stringify({ origem: "coletor-github-v264-fontes", coletado_em: new Date().toISOString(),
       itens: finais, wpp_ack: ML_WPP_ACK.slice(0, 6),
       candidatos_shopee: CANDIDATOS_SHOPEE.slice(0, 12),
