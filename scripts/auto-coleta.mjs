@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Coletor Papagaio Store v344-shopee-todos (v343 todos metodos sem reduzir + fail-closed cursor/timeouts/prova lane no erro) (base v307-shopee-1h-aliases): OUTROS metodos Shopee AO LADO dos atuais, mesma UMA GraphQL/janela 1h e filtros intactos: lote de ate 6 candidatos Telegram/WhatsApp com prova por item + lanes novas d AMS sem keyword, e padrao vencedor (corpo/bolsos), f preco desc, g key seller; fontes TG/WPP rodam ANTES da Shopee (corrige corrida: Shopee lia candidatos vazios). (base v264-fontes): Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
+// Coletor Papagaio Store v362-shopee-rodizio (todos metodos em rodizio entre janelas, teto provado 4 aliases/155; base v344-shopee-todos) (v343 todos metodos sem reduzir + fail-closed cursor/timeouts/prova lane no erro) (base v307-shopee-1h-aliases): OUTROS metodos Shopee AO LADO dos atuais, mesma UMA GraphQL/janela 1h e filtros intactos: lote de ate 6 candidatos Telegram/WhatsApp com prova por item + lanes novas d AMS sem keyword, e padrao vencedor (corpo/bolsos), f preco desc, g key seller; fontes TG/WPP rodam ANTES da Shopee (corrige corrida: Shopee lia candidatos vazios). (base v264-fontes): Telegram Shopee verificado + WhatsApp processo6 (3+3) + RSS tendencias; base v263-ml-html: prova ML pelo runner (HTML canonico
 // /p/{catalogId} so p/ campo nulo, teto 10/rodada, diag html_*) + rotacao
 // Shopee demonstrável padrao pochete intercalada (cursor termo+pagina).
 // Base v231 diagnostico descarte (GitHub Actions, Node 20, sem dependências).
@@ -254,7 +254,7 @@ const ML_FUNIL = { env_check: ENV_CHECK, encontrados: 0, urls_tg: 0, ids_mlb: 0,
   tg_shopee_links: 0, tg_shopee_preco_faixa: 0, tg_shopee_enfileirados: 0,
   tg_shopee_descartados: TG_SHP_DESCARTADOS, wpp_fila_total: 0,
   wpp_processo_shopee: 0, wpp_processo_ml: 0, wpp_shopee_enfileirados: 0,
-  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_candidatos_lote: 0, shopee_lanes: {}, coletor_versao: "v344-shopee-todos", shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, cota_caros: 0, shopee_ok: 0 },
+  candidatos_shopee_enviados: 0, shopee_candidato_tentativa: false, shopee_candidato_ok: 0, shopee_candidatos_lote: 0, shopee_lanes: {}, coletor_versao: "v362-shopee-rodizio", shopee_hibrida: { tg_brutos: 0, wa_brutos: 0, api_brutos: 0, breaker_api: "OFF", descartados_preco: 0, descartados_palavra: 0, descartados_dup_ou_excluido: 0, cota_caros: 0, shopee_ok: 0 },
   yt_rss_fontes: 2, yt_rss_ok: 0, pin_rss_fontes: 1, pin_rss_ok: 0, tendencias_termos: 0,
   ml_reviews_tentados: 0, ml_reviews_ok: 0, ml_reviews_com_prova: 0, ml_reviews_bloqueado: 0, ml_reviews_status: null };
 const fotoMl = (v) => { const f = txt(v || ""); return f ? f.replace(/^http:/i, "https:").replace(/-I\.jpg/i, "-O.jpg") : null; };
@@ -1157,25 +1157,49 @@ function avaliarShopeeBrutos(brutos) {
 // sort2. Lanes novas limit20 (quota/10000: erro parcial nao derruba as
 // antigas, pool so falha se vier zero bruto). Filtros intactos.
 const SHP_NODES = "nodes { itemId shopId productName imageUrl priceMin priceMax productLink offerLink commissionRate sellerCommissionRate shopeeCommissionRate sales ratingStar }";
-function montarQueryShopeeV343({ idx = 0, pagina = 1, candidatosIds = [] } = {}) {
+// v362 TRAVA PERMANENTE (Joao 01/01 "Corrija p sempre"): a query que
+// rendeu (31/12 06:58) tinha 4 aliases/soma de limits 155; a v343/v344
+// somou ate 13 aliases/260 e deu System Error 10000 em TODA janela.
+// Metodo novo NUNCA soma alias: entra no rodizio entre janelas de 1h.
+// Cursor avanca 3 termos/janela no Worker, entao o grupo deriva do idx
+// e cicla 0->1->2 sem estado novo. Todos os metodos seguem vivos:
+// grupo0 = cand1 + a vendas funda + b AMS comissao + c relevancia
+// (formato provado); grupo1 = cand1 + d AMS sem keyword + e padrao
+// vencedor + f preco desc; grupo2 = cand ate 3 + g key seller (drena
+// candidato TG/WPP). Candidato com prova vai em TODA janela.
+const SHP_MAX_ALIASES = 4, SHP_MAX_LIMIT_TOTAL = 155, SHP_MAX_LIMIT_ALIAS = 50;
+const grupoShopeeV362 = (idx = 0) => ((Math.floor((Number(idx) || 0) / 3) + 1) % 3 + 3) % 3;
+const candMaxShopeeV362 = (idx = 0) => grupoShopeeV362(idx) === 2 ? 3 : 1;
+function montarQueryShopeeV362({ idx = 0, pagina = 1, candidatosIds = [] } = {}) {
   const kw = (d) => SHOPEE_KEYWORDS[(idx + d) % SHOPEE_KEYWORDS.length].replace(/["\\]/g, "");
   const pagFunda = [3, 5, 6][Math.max(0, Math.min(2, pagina - 1))];
   const vencedor = TERMOS_PADRAO_VENCEDOR[(idx + pagina) % TERMOS_PADRAO_VENCEDOR.length];
-  const partes = [];
-  (candidatosIds || []).slice(0, 6).forEach((ids, i) => {
-    partes.push(`cand${i}: productOfferV2(itemId: ${Number(ids.itemId)}, shopId: ${Number(ids.shopId)}, page: 1, limit: 5) { ${SHP_NODES} }`);
+  const grupo = grupoShopeeV362(idx);
+  const partes = [], limits = [];
+  const add = (alias, args, limit) => { partes.push(`${alias}: productOfferV2(${args}, limit: ${limit}) { ${SHP_NODES} }`); limits.push(limit); };
+  (candidatosIds || []).slice(0, candMaxShopeeV362(idx)).forEach((ids, i) => {
+    add(`cand${i}`, `itemId: ${Number(ids.itemId)}, shopId: ${Number(ids.shopId)}, page: 1`, 5);
   });
-  partes.push(`a: productOfferV2(keyword: "${kw(0)}", sortType: 2, limit: 50, page: ${pagFunda}) { ${SHP_NODES} }`);
-  partes.push(`b: productOfferV2(keyword: "${kw(1)}", sortType: 5, isAMSOffer: true, limit: 50, page: 1) { ${SHP_NODES} }`);
-  partes.push(`c: productOfferV2(keyword: "${kw(2)}", sortType: 1, limit: 50, page: 2) { ${SHP_NODES} }`);
-  partes.push(`d: productOfferV2(sortType: 5, isAMSOffer: true, limit: 20, page: ${[2, 3, 4][Math.max(0, Math.min(2, pagina - 1))]}) { ${SHP_NODES} }`);
-  partes.push(`e: productOfferV2(keyword: "${vencedor}", sortType: 2, limit: 20, page: ${[4, 5, 6][Math.max(0, Math.min(2, pagina - 1))]}) { ${SHP_NODES} }`);
-  partes.push(`f: productOfferV2(keyword: "${kw(3)}", sortType: 3, limit: 20, page: 2) { ${SHP_NODES} }`);
-  partes.push(`g: productOfferV2(keyword: "${kw(4)}", sortType: 2, isKeySeller: true, limit: 20, page: ${pagFunda}) { ${SHP_NODES} }`);
+  if (grupo === 0) {
+    add("a", `keyword: "${kw(0)}", sortType: 2, page: ${pagFunda}`, 50);
+    add("b", `keyword: "${kw(1)}", sortType: 5, isAMSOffer: true, page: 1`, 50);
+    add("c", `keyword: "${kw(2)}", sortType: 1, page: 2`, 50);
+  } else if (grupo === 1) {
+    add("d", `sortType: 5, isAMSOffer: true, page: ${[2, 3, 4][Math.max(0, Math.min(2, pagina - 1))]}`, 20);
+    add("e", `keyword: "${vencedor}", sortType: 2, page: ${[4, 5, 6][Math.max(0, Math.min(2, pagina - 1))]}`, 20);
+    add("f", `keyword: "${kw(3)}", sortType: 3, page: 2`, 20);
+  } else {
+    add("g", `keyword: "${kw(4)}", sortType: 2, isKeySeller: true, page: ${pagFunda}`, 20);
+  }
+  // Fail-closed: query fora do envelope provado nao sai daqui.
+  if (partes.length > SHP_MAX_ALIASES || limits.some((l) => l > SHP_MAX_LIMIT_ALIAS)
+    || limits.reduce((a, b) => a + b, 0) > SHP_MAX_LIMIT_TOTAL)
+    throw new Error(`shopee_query_fora_do_envelope aliases=${partes.length} limit_total=${limits.reduce((a, b) => a + b, 0)}`);
   return `query { ${partes.join(" ")} }`;
 }
+const montarQueryShopeeV343 = montarQueryShopeeV362; // compat dry-run/legado
 const montarQueryShopeeV307 = ({ idx = 0, pagina = 1, candidatoIds = null } = {}) =>
-  montarQueryShopeeV343({ idx, pagina, candidatosIds: candidatoIds ? [candidatoIds] : [] });
+  montarQueryShopeeV362({ idx, pagina, candidatosIds: candidatoIds ? [candidatoIds] : [] });
 async function shopeeGraphqlColetor(query) {
   const payload = JSON.stringify({ query });
   const ts = Math.floor(Date.now() / 1000);
@@ -1286,19 +1310,21 @@ async function coletarShopee() {
       // Joao 29/12: Shopee nomeado primeiro. Melhor entre fila e
       // candidatos novos pelo padrao demonstrável; tenta resolver
       // IDs dos 3 melhores antes de gastar a unica GraphQL.
-      // v343 lote: ate 6 candidatos (TG/WPP/top) com prova na MESMA
-      // GraphQL (antes so 1 consumia a janela; fila WPP 27 pendentes
-      // quase nao ganhava prova). Tenta resolver IDs dos 9 melhores;
-      // ja visto/excluido sai com ACK sem gastar alias.
+      // v362 rodizio: candidato com prova em toda janela (1 nos grupos
+      // 0/1, ate 3 no grupo 2) dentro do teto provado de 4 aliases.
+      // Tenta resolver IDs dos 9 melhores; ja visto/excluido sai com
+      // ACK sem gastar alias; quem nao coube fica na fila p/ proxima.
       const candidatosOrdenados = [...new Map(
         [SHOPEE_CANDIDATO_TOP, ...CANDIDATOS_SHOPEE].filter((x) => x?.link)
           .map((x) => [x.link, x])).values()]
         .map((x) => ({ ...x, score_escolha: scoreFonte(x.titulo || "", x.preco_anunciado ?? null)
           + (x.fonte === "whatsapp" || x.fonte === "whatsapp_shopee" ? 5 : 0) }))
         .sort((a, b) => b.score_escolha - a.score_escolha).slice(0, 9);
+      const idxKw0 = Math.max(0, Math.min(SHOPEE_KEYWORDS.length - 1, Number(cursor.keyword_idx) || 0));
+      const grupoShp = grupoShopeeV362(idxKw0), candMaxShp = candMaxShopeeV362(idxKw0);
       const lote = [], idsLoteVistos = new Set();
       for (const cand of candidatosOrdenados) {
-        if (lote.length >= 6) break;
+        if (lote.length >= candMaxShp) break;
         const ids = await resolverIdsShopee(cand.link).catch(() => null);
         if (!ids) {
           contarDescarte(SHP_DESCARTADOS, "candidato_sem_ids");
@@ -1318,29 +1344,32 @@ async function coletarShopee() {
       ML_FUNIL.shopee_tentativa = true;
       ML_FUNIL.shopee_candidato_tentativa = lote.length > 0;
       ML_FUNIL.shopee_candidatos_lote = lote.length;
-      const idxKw = Math.max(0, Math.min(SHOPEE_KEYWORDS.length - 1, Number(cursor.keyword_idx) || 0));
+      const idxKw = idxKw0;
       ML_FUNIL.shopee_keyword = [0, 1, 2].map((d) => SHOPEE_KEYWORDS[(idxKw + d) % SHOPEE_KEYWORDS.length]).join("+");
-      const query = montarQueryShopeeV343({ idx: idxKw, pagina, candidatosIds: lote.map((x) => x.ids) });
+      const query = montarQueryShopeeV362({ idx: idxKw, pagina, candidatosIds: lote.map((x) => x.ids) });
       const { r, j } = await shopeeGraphqlColetor(query);
       const erro = JSON.stringify(j?.errors || "").slice(0, 300);
       const dados = j?.data || {};
       const nodesDe = (k) => Array.isArray(dados?.[k]?.nodes) ? dados[k].nodes : [];
-      const aliasLane = [...lote.map((_, i) => [`cand${i}`, "cand_lote"]),
-        ["a", "a_vendas_funda"], ["b", "b_ams_comissao"], ["c", "c_relevancia_p2"],
-        ["d", "d_ams_sem_keyword"], ["e", "e_padrao_vencedor"], ["f", "f_preco_desc"], ["g", "g_key_seller"]];
+      const lanesGrupo = grupoShp === 0
+        ? [["a", "a_vendas_funda"], ["b", "b_ams_comissao"], ["c", "c_relevancia_p2"]]
+        : grupoShp === 1
+          ? [["d", "d_ams_sem_keyword"], ["e", "e_padrao_vencedor"], ["f", "f_preco_desc"]]
+          : [["g", "g_key_seller"]];
+      const aliasLane = [...lote.map((_, i) => [`cand${i}`, "cand_lote"]), ...lanesGrupo];
       brutos = aliasLane.flatMap(([alias, lane]) => nodesDe(alias).map((n) => ({ ...n, _lane: lane })));
       if ((!r?.ok || j?.errors?.length) && !brutos.length) {
         SHOPEE_ERR = String(j?.errors?.[0]?.message || j?.message || r?.status || "rede").replace(/\s+/g, "_").slice(0, 120);
         ML_FUNIL.shopee_err = SHOPEE_ERR;
         if (r?.status === 429 || /10000|system error|rate.?limit|too many/i.test(erro)) ML_FUNIL.shopee_limite = 1;
         console.warn(`[shopee] shopee_limite=${ML_FUNIL.shopee_limite} shopee_err=${SHOPEE_ERR} cursor=${ML_FUNIL.shopee_cursor}; segue ML sem repetir`);
-        // v344 prova por lane tambem no erro total: todas as lanes foram
-        // na MESMA query (sem reduzir), brutos 0 pelo erro da Shopee.
+        // v362 prova por lane tambem no erro total: so as lanes do
+        // grupo desta janela, brutos 0 pelo erro da Shopee.
         ML_FUNIL.shopee_lanes = Object.fromEntries(aliasLane.map(([, lane]) => [lane, { brutos: 0, ok: 0 }]));
-        ML_FUNIL.shopee_keyword = `v344_c${lote.length}_cand0.0_a0.0_b0.0_c0.0_d0.0_e0.0_f0.0_g0.0`;
+        ML_FUNIL.shopee_keyword = `v362_g${grupoShp}_c${lote.length}_` + aliasLane.map(([a]) => `${a}0.0`).join("_");
         return [];
       }
-      if (j?.errors?.length) console.warn(`[shopee] v343 erros_parciais=${j.errors.length} brutos=${brutos.length}; lanes com dado seguem`);
+      if (j?.errors?.length) console.warn(`[shopee] v362 erros_parciais=${j.errors.length} brutos=${brutos.length}; lanes com dado seguem`);
       for (const [i, { cand, ids }] of lote.entries()) {
         // Avaliado na janela: sai da fila mesmo se filtro reprovar.
         if (SHOPEE_CANDIDATO_TOP?.link === cand.link) CANDIDATOS_SHOPEE_ACK.push(cand.link);
@@ -1348,7 +1377,7 @@ async function coletarShopee() {
         if (!nodesDe(`cand${i}`).some((n) => String(n.itemId) === String(ids.itemId) && String(n.shopId) === String(ids.shopId)))
           contarDescarte(SHP_DESCARTADOS, "candidato_sem_node");
       }
-      console.log(`[shopee] v343 keywords=${ML_FUNIL.shopee_keyword} pagina=${pagina} lote=${lote.length} ${aliasLane.map(([alias, lane]) => `${lane}=${nodesDe(alias).length}`).join(" ")} brutos=${brutos.length}`);
+      console.log(`[shopee] v362 grupo=${grupoShp} keywords=${ML_FUNIL.shopee_keyword} pagina=${pagina} lote=${lote.length} ${aliasLane.map(([alias, lane]) => `${lane}=${nodesDe(alias).length}`).join(" ")} brutos=${brutos.length}`);
       const avaliados = avaliarShopeeBrutos(brutos).map((i) => {
         const achado = lote.find(({ ids }) => String(i.item_id) === String(ids.itemId) && String(i.shop_id) === String(ids.shopId));
         return achado ? { ...i, fonte: achado.cand.fonte || "telegram_shopee", link_origem: achado.cand.link } : i;
@@ -1358,8 +1387,9 @@ async function coletarShopee() {
       // campos novos do ml_funil, entao resumo brutos.ok vai no campo
       // shopee_keyword (so diag; cursor idx segue em shopee_cursor).
       const resumoLane = (k) => { const l = ML_FUNIL.shopee_lanes[k] || { brutos: 0, ok: 0 }; return `${l.brutos}.${l.ok}`; };
-      ML_FUNIL.shopee_keyword = `v343_c${lote.length}_cand${resumoLane("cand_lote")}_a${resumoLane("a_vendas_funda")}_b${resumoLane("b_ams_comissao")}_c${resumoLane("c_relevancia_p2")}_d${resumoLane("d_ams_sem_keyword")}_e${resumoLane("e_padrao_vencedor")}_f${resumoLane("f_preco_desc")}_g${resumoLane("g_key_seller")}`.slice(0, 60);
-      console.log(`[shopee] v343 lanes=${JSON.stringify(ML_FUNIL.shopee_lanes)} ok=${avaliados.length} candidato_ok=${ML_FUNIL.shopee_candidato_ok}`);
+      ML_FUNIL.shopee_keyword = (`v362_g${grupoShp}_c${lote.length}_cand${resumoLane("cand_lote")}_`
+        + lanesGrupo.map(([a, lane]) => `${a}${resumoLane(lane)}`).join("_")).slice(0, 60);
+      console.log(`[shopee] v362 lanes=${JSON.stringify(ML_FUNIL.shopee_lanes)} ok=${avaliados.length} candidato_ok=${ML_FUNIL.shopee_candidato_ok}`);
       return avaliados;
     }
     const r = await fetchT(`${WORKER_URL}/api/shopee-ofertas-coletor`, { headers: cab() });
@@ -1449,12 +1479,18 @@ async function main() {
       || tituloBloqueadoFonte("Kit Potes Hermeticos") !== true
       || tituloBloqueadoFonte("Escova Eletrica Limpeza") !== false
       || tituloBloqueadoFonte("Fita LED RGB 15M") !== true
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2, candidatosIds: [{ shopId: 1, itemId: 2 }, { shopId: 3, itemId: 4 }] }).includes("cand1: productOfferV2(itemId: 4, shopId: 3")
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2 }).includes("a: productOfferV2(keyword: \"removedor de pelos\", sortType: 2, limit: 50, page: 5")
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2 }).includes("d: productOfferV2(sortType: 5, isAMSOffer: true, limit: 20, page: 3")
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2 }).includes("e: productOfferV2(keyword: \"")
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2 }).includes("f: productOfferV2(keyword: \"umidificador chama\", sortType: 3, limit: 20, page: 2")
-      || !montarQueryShopeeV343({ idx: 3, pagina: 2 }).includes("g: productOfferV2(keyword: \"luminaria touch led\", sortType: 2, isKeySeller: true, limit: 20, page: 5")
+      || (() => { // v362 trava: envelope provado + rodizio cobre a-g
+        const cands6 = [1,2,3,4,5,6].map((i) => ({ shopId: i, itemId: i + 10 }));
+        const qs = [15, 18, 21].map((idx) => montarQueryShopeeV362({ idx, pagina: 2, candidatosIds: cands6 }));
+        const aliases = (q) => (q.match(/productOfferV2\(/g) || []).length;
+        const somaLimit = (q) => [...q.matchAll(/limit: (\d+)/g)].reduce((a, x) => a + Number(x[1]), 0);
+        const lanes = qs.map((q) => [...q.matchAll(/(?:^|[{ ])\s*([a-g]): productOfferV2/g)].map((x) => x[1]).join(""));
+        return !(qs.every((q) => aliases(q) <= SHP_MAX_ALIASES && somaLimit(q) <= SHP_MAX_LIMIT_TOTAL)
+          && lanes.join("|") === "abc|def|g"
+          && qs[0].includes("cand0:") && !qs[0].includes("cand1:")
+          && qs[2].includes("cand2:") && !qs[2].includes("cand3:")
+          && grupoShopeeV362(15) === 0 && grupoShopeeV362(18) === 1 && grupoShopeeV362(21) === 2);
+      })()
       || TERMOS_PADRAO_VENCEDOR.some((t) => tituloBloqueadoFonte(t))
       || ML_FUNIL.shopee_lanes.api?.brutos !== 3)
       throw new Error("dry-run v263 html_ml falhou");
@@ -1586,3 +1622,4 @@ async function main() {
   console.log(`[FUNIL] duracao_ms=${ML_FUNIL.duracao_ms} | ML_tg=${ML_FUNIL.ml_tg} ML_wpp=${ML_FUNIL.ml_wpp} ML_consultados=${ML_FUNIL.ml_consultados} ML_descartados=${JSON.stringify(ML_DESCARTADOS)} ML_standby=${ML_FUNIL.ml_standby} ML_quarentena=${ML_FUNIL.ml_quarentena} HTML_tentados=${ML_FUNIL.html_tentados} HTML_ok=${ML_FUNIL.html_ok} HTML_com_prova=${ML_FUNIL.html_com_prova} HTML_bloqueado=${ML_FUNIL.html_bloqueado} | SHP_keyword=${ML_FUNIL.shopee_keyword} SHP_cursor=${ML_FUNIL.shopee_cursor} SHP_brutos=${ML_FUNIL.shopee_brutos} SHP_oficial=${ML_FUNIL.shopee_oficial} SHP_sombra=${ML_FUNIL.shopee_sombra} SHP_descartados=${JSON.stringify(SHP_DESCARTADOS)} | FONTES tg_shopee=${ML_FUNIL.tg_shopee_links}/${ML_FUNIL.tg_shopee_enfileirados} wpp_processo6=${ML_FUNIL.wpp_processo_shopee}+${ML_FUNIL.wpp_processo_ml} candidatos=${ML_FUNIL.candidatos_shopee_enviados} tendencias=${ML_FUNIL.tendencias_termos} yt_rss=${ML_FUNIL.yt_rss_ok} pin_rss=${ML_FUNIL.pin_rss_ok} | Worker_ms=${workerMs} Standby_total=${standbyTotal}/50`);
 }
 main().then(() => process.exit(0)).catch((e) => { console.error(`[coleta] falha sem quebrar selo: ${e.message}`); process.exit(0); });
+
